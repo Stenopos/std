@@ -5,8 +5,9 @@
 /// parse_request and the response builders are plain string work.
 ///
 /// A server: accept connections, one Hemerodrome each. `next` reads the next
-/// request (keep-alive and pipelining included) and answers malformed or
-/// oversized ones itself (400, 413, 431); null means the client is done.
+/// request (keep-alive and pipelining included) and answers malformed,
+/// oversized or too slow ones itself (400, 413, 431, 408: see Limits); null
+/// means the client is done.
 ///
 ///   Listener l = listen(8080)
 ///   while (true) {
@@ -36,6 +37,7 @@ module std.http
 
 import std.net.{Conn, recv_timeout, send, close}
 import std.convert.{parse_int32, parse_int64}
+import std.time.{mono_ms}
 
 // ---------------------------------------------------------------------------
 // Messages
@@ -322,15 +324,37 @@ func http_version(str v) -> bool {
 // ---------------------------------------------------------------------------
 
 /// What a server accepts from a client.
+///
+/// `timeout_ms` bounds each wait for data: a client idle that long between
+/// requests, or silent that long in the middle of one, is dropped without an
+/// answer. It cannot stop a client that sends a byte now and then, so two
+/// deadlines bound whole messages (RV-H2): `head_timeout_ms` the request
+/// line and headers, counted from their first byte, and `body_timeout_ms`
+/// the body, counted from the end of the headers. A request that misses
+/// either is answered 408 and the connection is closed. A deadline of 0 or
+/// less is none.
 pub struct Limits {
     pub int32 max_header_bytes    // request line and headers (431 beyond)
     pub int64 max_body_bytes      // the body (413 beyond)
     pub int32 timeout_ms          // for each read: a slow or idle client is dropped
+    pub int32 head_timeout_ms     // the whole request line and headers (408 beyond)
+    pub int32 body_timeout_ms     // the whole body (408 beyond)
 }
 
-/// 16 KiB of headers, a 1 MiB body, 10 s between reads.
+/// 16 KiB of headers, a 1 MiB body, 10 s between reads, 10 s for the whole
+/// head and 60 s for the whole body.
 pub func limits() -> Limits {
-    return Limits { max_header_bytes: 16384, max_body_bytes: cast[int64](1048576), timeout_ms: 10000 }
+    return Limits { max_header_bytes: 16384, max_body_bytes: cast[int64](1048576), timeout_ms: 10000,
+        head_timeout_ms: 10000, body_timeout_ms: 60000 }
+}
+
+/// The time on mono_ms's clock `ms` from now, or 0 (no deadline) when `ms`
+/// is 0 or less.
+func deadline_in(int32 ms) -> int64 {
+    if (ms <= 0) {
+        return 0
+    }
+    return mono_ms() + ms
 }
 
 /// One client connection, read request by request.
@@ -339,14 +363,24 @@ pub struct HttpConn {
     pub Limits limits
     str buf                       // received, not yet part of a request
     bool open                     // false once the client is done
+    int64 deadline                // mono_ms() by which the head or body must be in, or 0
+    str late                      // what missed the deadline, for the 408
 
     /// The next request, or null when the client has closed, gone quiet for
     /// longer than the limit, asked to close after its last request, or sent
-    /// something this answered itself (400, 413, 431, 501).
+    /// something this answered itself (400, 413, 431, 501, and 408 for a
+    /// head or body that missed its deadline).
     @cap(Network)
     pub func next() -> Request? {
         if (!this.open) {
             return null
+        }
+        // The head's deadline runs from its first byte: already here when
+        // requests were pipelined, else when the first read brings some.
+        this.deadline = 0
+        this.late = "request headers"
+        if (this.buf != "") {
+            this.deadline = deadline_in(this.limits.head_timeout_ms)
         }
         int64 end = this.buf.index_of("\r\n\r\n")
         while (end < 0) {
@@ -357,8 +391,12 @@ pub struct HttpConn {
             if (!this.more()) {
                 return null
             }
+            if (this.deadline == 0) {
+                this.deadline = deadline_in(this.limits.head_timeout_ms)
+            }
             end = this.buf.index_of("\r\n\r\n")
         }
+        this.deadline = 0
         if (end > this.limits.max_header_bytes) {
             this.refuse(431, "request headers too large\n")
             return null
@@ -402,6 +440,10 @@ pub struct HttpConn {
             return null
         }
         str body = ""
+        if (te != null || length > 0) {
+            this.deadline = deadline_in(this.limits.body_timeout_ms)
+            this.late = "request body"
+        }
         if (te != null) {
             str? got = this.read_chunked()
             if (got == null) {
@@ -421,6 +463,7 @@ pub struct HttpConn {
             body = this.buf.substring(0, length)
             this.buf = this.buf.substring(length, this.buf.len())
         }
+        this.deadline = 0
         str target = first.get(1).clone()
         str path = target.clone()
         str query = ""
@@ -546,24 +589,44 @@ pub struct HttpConn {
         return null
     }
 
-    /// Read more into buf: false (and closed) at the end, a timeout or an error.
+    /// Read more into buf: false (and closed) at the end, a timeout or an
+    /// error, and (answered 408) when the deadline passes first.
     @cap(Network)
     func more() -> bool {
-        try {
-            str? got = recv_timeout(this.conn, this.limits.timeout_ms)
-            if (got == null || got!! == "") {
-                this.open = false
+        int32 wait = this.limits.timeout_ms
+        bool by_deadline = false
+        if (this.deadline > 0) {
+            int64 left = this.deadline - mono_ms()
+            if (left <= 0) {
+                this.refuse(408, this.late + " took too long\n")
                 return false
             }
-            this.buf = this.buf + got!!
-            return true
+            if (left <= wait) {
+                wait = cast[int32](left)
+                by_deadline = true
+            }
+        }
+        str? got = ""
+        try {
+            got = recv_timeout(this.conn, wait)
         } catch (str e) {
             this.open = false
             return false
         }
+        if (got == null && by_deadline) {
+            this.refuse(408, this.late + " took too long\n")
+            return false
+        }
+        if (got == null || got!! == "") {
+            this.open = false
+            return false
+        }
+        this.buf = this.buf + got!!
+        return true
     }
 
-    /// TODO: what `refuse` does.
+    /// Close after answering `status` with `why`: the client sent something
+    /// this won't serve, so the rest of the connection can't be trusted.
     @cap(Network)
     func refuse(int32 status, str why) -> void {
         this.open = false
@@ -573,7 +636,7 @@ pub struct HttpConn {
 
 /// Serve HTTP on an accepted connection.
 pub func serve(Conn c, Limits l) -> HttpConn {
-    return HttpConn { conn: c, limits: l, buf: "", open: true }
+    return HttpConn { conn: c, limits: l, buf: "", open: true, deadline: 0, late: "" }
 }
 
 // ---------------------------------------------------------------------------
@@ -634,91 +697,238 @@ pub func parse_url(str url) -> Url {
     return Url { https: https, host: host, port: port, target: target }
 }
 
-/// A whole response as received: the status line, headers, and a body that
-/// is chunked, Content-Length long, or the rest.
-pub func parse_response(str raw, bool head, str url) -> Response {
-    int64 end = raw.index_of("\r\n\r\n")
-    if (end < 0) {
-        throw("http " + url + ": the server's answer ended before its headers did")
-    }
-    str block = raw.substring(0, end)
-    str bad = head_problem(block)
-    if (bad != "") {
-        throw("http " + url + ": " + bad)
-    }
-    List[str] lines = block.split("\r\n")
-    List[str] first = lines.get(0).split(" ")
-    if (first.len() < 2 || !http_version(first.get(0))) {
-        throw("http " + url + ": not an HTTP/1.x response")
-    }
-    str code = first.get(1).clone()
-    int32? status = parse_int32(code)
-    if (code.len() != 3 || status == null || status!! < 100) {
-        throw("http " + url + ": bad status line: " + lines.get(0))
-    }
-    bad = header_lines_problem(lines)
-    if (bad != "") {
-        throw("http " + url + ": " + bad)
-    }
-    List[str] headers = list_new()
-    int64 i = 1
-    while (i < lines.len()) {
-        headers.push(lines.get(i).clone())
-        i = i + 1
-    }
-    str rest = raw.substring(end + 4, raw.len())
-    str body = rest.clone()
-    int64 length = content_length(headers)
-    str? te = header_of(headers, "transfer-encoding")
-    if (head || status!! == 204 || status!! == 304 || status!! < 200) {
-        body = ""                                   // RFC 9112 6.3: no body, whatever the headers say
-    } else if (te != null) {
-        if (length != 0 - 1) {
-            throw("http " + url + ": both Transfer-Encoding and Content-Length")
+/// A response read as it arrives (std.http.client's reader): `feed` it
+/// what each read brings until `done`, or until the connection closes, then
+/// `finish`. It holds at most one message: headers up to
+/// `max_header_bytes` (the status line and header lines; trailers count
+/// against it too) and a body (as decoded, for a chunked one) up to
+/// `max_body_bytes`. Going past either throws at once, without waiting for
+/// the rest; so does a malformed response.
+pub struct ResponseReader {
+    str url                       // for the errors
+    bool head                     // the answer to a HEAD: no body
+    int32 max_header_bytes
+    int64 max_body_bytes
+    str buf                       // received, not yet consumed
+    int32 stage                   // 0 head, 1 sized body, 2 chunk-size line, 3 chunk data, 4 trailers, 5 body to the close, 6 done
+    int32 status
+    List[str] headers
+    str body
+    int64 left                    // body bytes still to come (stage 1), or the current chunk's size (3)
+    int64 trailer_bytes           // trailer bytes so far (stage 4)
+
+    /// Take what a read brought. Throws when the response is malformed or
+    /// goes past a limit.
+    pub func feed(str got) -> void {
+        this.buf = this.buf + got
+        bool again = true
+        while (again) {
+            again = this.step()
         }
-        if (te!!.to_lower() != "chunked") {
-            throw("http " + url + ": unsupported transfer coding: " + te!!)
-        }
-        body = dechunk(rest, url)
-    } else if (length == 0 - 2) {
-        throw("http " + url + ": bad Content-Length")
-    } else if (length >= 0) {
-        if (length > rest.len()) {
-            throw("http " + url + ": the body is shorter than its Content-Length")
-        }
-        body = rest.substring(0, length)
     }
-    return Response { status: status!!, headers: headers, body: body }
+
+    /// Is the whole response in? (Then stop reading: anything after it is
+    /// not part of it.)
+    pub func done() -> bool {
+        return this.stage == 6
+    }
+
+    /// The response, once the connection has closed (or `done` is true).
+    /// Throws when it ended early: before its headers ended, before
+    /// Content-Length bytes of body, or before a chunked body's last chunk
+    /// and trailers. A body that runs to the close cannot end early: on
+    /// plain TCP a cut connection looks the same as a finished one (over
+    /// TLS, std.tls throws when the close comes without TLS's own closing
+    /// message).
+    pub func finish() -> Response {
+        if (this.stage == 0) {
+            throw("http " + this.url + ": the server's answer ended before its headers did")
+        }
+        if (this.stage == 1) {
+            throw("http " + this.url + ": the body is shorter than its Content-Length ({this.left - this.buf.len()} of {this.left} bytes missing)")
+        }
+        if (this.stage == 2 || this.stage == 3) {
+            throw("http " + this.url + ": the chunked body ended before its last chunk")
+        }
+        if (this.stage == 4) {
+            throw("http " + this.url + ": the chunked body ended before its trailers did")
+        }
+        List[str] h = list_new()
+        for (line in this.headers) {
+            h.push(line.clone())
+        }
+        return Response { status: this.status, headers: h, body: this.body.clone() }
+    }
+
+    /// One step through what is buffered: true when it made progress and
+    /// there may be more to do.
+    func step() -> bool {
+        if (this.stage == 0) {
+            int64 end = this.buf.index_of("\r\n\r\n")
+            if (end < 0 && this.buf.len() > this.max_header_bytes) {
+                throw("http " + this.url + ": the response headers are larger than the limit of {this.max_header_bytes} bytes")
+            }
+            if (end < 0) {
+                return false
+            }
+            if (end > this.max_header_bytes) {
+                throw("http " + this.url + ": the response headers are larger than the limit of {this.max_header_bytes} bytes")
+            }
+            str block = this.buf.substring(0, end)
+            this.buf = this.buf.substring(end + 4, this.buf.len())
+            this.parse_head(block)
+            return true
+        }
+        if (this.stage == 1) {
+            if (this.buf.len() < this.left) {
+                return false
+            }
+            this.body = this.buf.substring(0, this.left)
+            this.buf = ""
+            this.left = 0
+            this.stage = 6
+            return false
+        }
+        if (this.stage == 2) {
+            int64 eol = this.buf.index_of("\r\n")
+            if (eol < 0 && this.buf.len() > 1024) {
+                throw("http " + this.url + ": a chunk-size line is longer than 1024 bytes")
+            }
+            if (eol < 0) {
+                return false
+            }
+            str size_line = this.buf.substring(0, eol)
+            this.buf = this.buf.substring(eol + 2, this.buf.len())
+            int64 n = chunk_size(size_line)
+            if (n < 0) {
+                throw("http " + this.url + ": bad chunk size: " + size_line)
+            }
+            if (n == 0) {
+                this.stage = 4
+            } else {
+                this.over_body(this.body.len() + n)
+                this.left = n
+                this.stage = 3
+            }
+            return true
+        }
+        if (this.stage == 3) {
+            if (this.buf.len() < this.left + 2) {
+                return false
+            }
+            if (this.buf.substring(this.left, this.left + 2) != "\r\n") {
+                throw("http " + this.url + ": a chunk is longer than its size")
+            }
+            this.body = this.body + this.buf.substring(0, this.left)
+            this.buf = this.buf.substring(this.left + 2, this.buf.len())
+            this.stage = 2
+            return true
+        }
+        if (this.stage == 4) {
+            int64 eol = this.buf.index_of("\r\n")
+            if (eol < 0 && this.trailer_bytes + this.buf.len() > this.max_header_bytes) {
+                throw("http " + this.url + ": the trailers are larger than the limit of {this.max_header_bytes} bytes")
+            }
+            if (eol < 0) {
+                return false
+            }
+            this.trailer_bytes = this.trailer_bytes + eol + 2
+            if (this.trailer_bytes > this.max_header_bytes) {
+                throw("http " + this.url + ": the trailers are larger than the limit of {this.max_header_bytes} bytes")
+            }
+            bool last = eol == 0
+            this.buf = this.buf.substring(eol + 2, this.buf.len())
+            if (last) {
+                this.buf = ""
+                this.stage = 6
+                return false
+            }
+            return true
+        }
+        if (this.stage == 5) {
+            this.over_body(this.body.len() + this.buf.len())
+            this.body = this.body + this.buf
+            this.buf = ""
+        }
+        return false
+    }
+
+    /// Throw when a body of `n` bytes would be over the limit.
+    func over_body(int64 n) -> void {
+        if (n > this.max_body_bytes) {
+            throw("http " + this.url + ": the response body is larger than the limit of {this.max_body_bytes} bytes")
+        }
+    }
+
+    /// The status line and headers in `block`, checked; then what the body
+    /// will be (RFC 9112 6.3).
+    func parse_head(str block) -> void {
+        str bad = head_problem(block)
+        if (bad != "") {
+            throw("http " + this.url + ": " + bad)
+        }
+        List[str] lines = block.split("\r\n")
+        List[str] first = lines.get(0).split(" ")
+        if (first.len() < 2 || !http_version(first.get(0))) {
+            throw("http " + this.url + ": not an HTTP/1.x response")
+        }
+        str code = first.get(1).clone()
+        int32? status = parse_int32(code)
+        if (code.len() != 3 || status == null || status!! < 100) {
+            throw("http " + this.url + ": bad status line: " + lines.get(0))
+        }
+        bad = header_lines_problem(lines)
+        if (bad != "") {
+            throw("http " + this.url + ": " + bad)
+        }
+        int64 i = 1
+        while (i < lines.len()) {
+            this.headers.push(lines.get(i).clone())
+            i = i + 1
+        }
+        this.status = status!!
+        int64 length = content_length(this.headers)
+        str? te = header_of(this.headers, "transfer-encoding")
+        if (this.head || this.status == 204 || this.status == 304 || this.status < 200) {
+            this.stage = 6                          // no body, whatever the headers say
+            this.buf = ""
+        } else if (te != null) {
+            if (length != 0 - 1) {
+                throw("http " + this.url + ": both Transfer-Encoding and Content-Length")
+            }
+            if (te!!.to_lower() != "chunked") {
+                throw("http " + this.url + ": unsupported transfer coding: " + te!!)
+            }
+            this.stage = 2
+        } else if (length == 0 - 2) {
+            throw("http " + this.url + ": bad Content-Length")
+        } else if (length >= 0) {
+            this.over_body(length)
+            this.left = length
+            this.stage = 1
+        } else {
+            this.stage = 5
+        }
+    }
 }
 
-/// Undo chunked transfer encoding.
-func dechunk(str s, str url) -> str {
-    str out = ""
-    int64 at = 0
-    while (true) {
-        int64 eol = s.substring(at, s.len()).index_of("\r\n")
-        if (eol < 0) {
-            throw("http " + url + ": a chunk size is cut off")
-        }
-        str size_line = s.substring(at, at + eol)
-        int64 n = chunk_size(size_line)
-        if (n < 0) {
-            throw("http " + url + ": bad chunk size: " + size_line)
-        }
-        at = at + eol + 2
-        if (n == 0) {
-            return out
-        }
-        if (at + n > s.len()) {
-            throw("http " + url + ": a chunk is cut off")
-        }
-        if (at + n + 2 > s.len() || s.substring(at + n, at + n + 2) != "\r\n") {
-            throw("http " + url + ": a chunk is longer than its size")
-        }
-        out = out + s.substring(at, at + n)
-        at = at + n + 2
-    }
-    return out
+/// A reader for the response to a request for `url` (`head`: the request was
+/// HEAD), with these limits.
+pub func response_reader(str url, bool head, int32 max_header_bytes, int64 max_body_bytes) -> ResponseReader {
+    List[str] h = list_new()
+    return ResponseReader { url: url, head: head, max_header_bytes: max_header_bytes, max_body_bytes: max_body_bytes,
+        buf: "", stage: 0, status: 0, headers: h, body: "", left: 0, trailer_bytes: 0 }
+}
+
+/// A whole response as received: the status line, headers, and a body that
+/// is chunked, Content-Length long, or the rest. Throws when it is
+/// malformed or ends early: before the end of its headers, before
+/// Content-Length bytes of body, or before a chunked body's last chunk and
+/// trailers. Bytes after a Content-Length or chunked body are ignored.
+pub func parse_response(str raw, bool head, str url) -> Response {
+    ResponseReader r = response_reader(url, head, 2147483647, raw.len())
+    r.feed(raw)
+    return r.finish()
 }
 
 /// The size on a chunk-size line (RFC 9112 7.1: `chunk-size [chunk-ext]`,

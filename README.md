@@ -32,7 +32,7 @@ written in Stenopos itself.
 | `assert` | Runtime assertions built on `fail`: assert / assert_eq_* / unreachable | **Implemented + tested** |
 | `fs` | Files and directories without a shell: `read` (null when missing), `write_atomic`, `list_dir`, `stat`, `exists`, `mkdir_all`, `rename`, `remove`, `remove_all`, `chmod`, `temp_dir`, `set_umask`; failures throw with the reason. Needs Syntagma rc.7 | **Implemented + tested** |
 | `net` | TCP by name, IPv4 or IPv6: `connect`, `connect_timeout`, `listen`, `listen_on`, `accept`, `recv`, `recv_timeout`, `send`, `poll`, `resolve`; failures throw with the reason. Needs Syntagma rc.7 | **Implemented + tested** |
-| `http` | Parse an HTTP/1.1 request line, build a response | Implemented, **no tests yet** |
+| `http` | HTTP/1.1 server (keep-alive, chunked, strict framing; size limits and whole-head/whole-body deadlines) and client (`std.http.client`: http and https, response size limits; a body cut short of its Content-Length or last chunk throws) | **Implemented + tested** |
 | `kernel` | Linux kernel-module FFI bindings (printk, uaccess, chrdev, errno) | Designed |
 
 Every implemented module has a sibling test program (`<mod>/test_<mod>.sten`)

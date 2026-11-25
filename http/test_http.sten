@@ -1,7 +1,9 @@
 /// std.http: a server and a client in one program. Routing, keep-alive with
 /// pipelined requests, HTTP/1.0, queries, the limits (431, 413, a slow client
-/// dropped), malformed requests (400), chunked requests and responses, strict
-/// framing (bare CR/LF, folding, conflicting lengths), URL parsing, and an
+/// dropped, 408 for a head or body that trickles in past its deadline),
+/// malformed requests (400), chunked requests and responses, strict framing
+/// (bare CR/LF, folding, conflicting lengths), the client's limits on a
+/// response and its refusal of one that ends early, URL parsing, and an
 /// https request to `openssl s_server` when the openssl command is installed.
 module std.http.tests
 
@@ -13,7 +15,7 @@ import std.os.{Output, execute, run, exit}
 import std.fs.{temp_dir, remove_all}
 import std.time.{mono_ms, sleep_ms}
 
-/// TODO: what `expect` does.
+/// Print `name` as passed or failed: 0 when `cond` holds, else 1 (to add up).
 func expect(bool cond, str name) -> int32 {
     if (cond) {
         println("  ok   " + name)
@@ -23,7 +25,7 @@ func expect(bool cond, str name) -> int32 {
     return 1
 }
 
-/// TODO: what `handle` does.
+/// Serve one connection: the routes the checks below use.
 @cap(Network)
 func handle(Conn c, Limits l) -> void {
     HttpConn h = serve(c, l)
@@ -52,24 +54,139 @@ func handle(Conn c, Limits l) -> void {
     discard close(c)
 }
 
-/// TODO: what `server` does.
+/// Accept connections on `ls` for ever, each served by `handle` in its own
+/// Hemerodrome.
 @cap(Network)
 func server(Listener ls, Limits l) -> void {
     while (true) {
-        spawn handle(accept(ls), l)
+        Conn c = accept(ls)       // bound first: see the report on spawn's arguments
+        spawn handle(c, l)
     }
 }
 
-/// A server that answers one request with a chunked body.
-@cap(Network)
-func chunked_server(Listener ls) -> void {
-    Conn c = accept(ls)
-    discard recv(c)
-    discard send(c, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n5\r\nhello\r\n7;ext=1\r\n, world\r\n0\r\n\r\n")
-    discard close(c)
+/// The canned answer for `path`, as raw bytes (the connection closes after it).
+func canned(str path) -> str {
+    str fill = "y"
+    while (fill.len() < 5000) {
+        fill = fill + fill
+    }
+    fill = fill.substring(0, 5000)
+    if (path == "/chunked") {
+        return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n5\r\nhello\r\n7;ext=1\r\n, world\r\n0\r\n\r\n"
+    }
+    if (path == "/big") {
+        return "HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n" + fill
+    }
+    if (path == "/big-chunked") {
+        return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1388\r\n" + fill + "\r\n0\r\n\r\n"
+    }
+    if (path == "/big-to-close") {
+        return "HTTP/1.1 200 OK\r\n\r\n" + fill
+    }
+    if (path == "/to-close") {
+        return "HTTP/1.1 200 OK\r\n\r\nall of it"
+    }
+    if (path == "/huge-length") {
+        return "HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\n\r\nabc"
+    }
+    if (path == "/big-head") {
+        return "HTTP/1.1 200 OK\r\nX-Fill: " + fill + "\r\nContent-Length: 2\r\n\r\nok"
+    }
+    if (path == "/short") {
+        return "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"
+    }
+    if (path == "/cut-chunked") {
+        return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"
+    }
+    if (path == "/cut-chunk") {
+        return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\na\r\nhello"
+    }
+    if (path == "/cut-trailers") {
+        return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-T: 1\r\n"
+    }
+    return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
 }
 
-/// TODO: what `throws_parse` does.
+/// A server that answers each request on `ls` with canned(path), raw, and
+/// closes the connection.
+@cap(Network)
+func canned_server(Listener ls) -> void {
+    while (true) {
+        Conn c = accept(ls)
+        str req = ""
+        bool more = true
+        while (more && req.index_of("\r\n\r\n") < 0) {
+            str got = recv(c)
+            req = req + got
+            more = got != ""
+        }
+        List[str] first = req.split(" ")
+        str path = "/"
+        if (first.len() >= 2) {
+            path = first.get(1).clone()
+        }
+        try {
+            discard send(c, canned(path))
+        } catch (str e) {
+            eprintln("canned_server: " + e)
+        }
+        discard close(c)
+    }
+}
+
+/// What fetching `url` with these limits throws, or "" when it doesn't.
+@cap(Network)
+func fetch_error(str url, int32 max_header_bytes, int64 max_body_bytes) -> str {
+    ClientRequest q = request("GET", url)
+    q.max_header_bytes = max_header_bytes
+    q.max_body_bytes = max_body_bytes
+    try {
+        discard fetch(q)
+    } catch (str e) {
+        return e
+    }
+    return ""
+}
+
+/// Send `head` on a new connection, then `drip` a byte at a time, 50 ms
+/// apart (each under the server's 300 ms read timeout), until the server
+/// answers or `drip` runs out; then read until the server closes.
+@cap(Network)
+func trickle(int32 port, str head, str drip) -> str {
+    Conn c = connect("127.0.0.1", port)
+    str all = ""
+    try {
+        if (head != "") {
+            discard send(c, head)
+        }
+        int64 i = 0
+        bool more = true
+        while (more && i < drip.len()) {
+            discard send(c, drip.substring(i, i + 1))
+            i = i + 1
+            str? got = recv_timeout(c, 50)
+            if (got != null) {
+                all = all + got!!
+                more = false
+            }
+        }
+        more = true
+        while (more) {
+            str? got = recv_timeout(c, 3000)
+            if (got == null || got!! == "") {
+                more = false
+            } else {
+                all = all + got!!
+            }
+        }
+    } catch (str e) {
+        all = all + "[" + e + "]"
+    }
+    discard close(c)
+    return all
+}
+
+/// Does parse_response throw for `raw`?
 func throws_parse(str raw) -> bool {
     try {
         discard parse_response(raw, false, "x")
@@ -98,7 +215,7 @@ func raw_exchange(int32 port, str raw) -> str {
     return all
 }
 
-/// TODO: what `main` does.
+/// Run every check; fail when any fails.
 @cap(Network)
 @cap(Process)
 @cap(File)
@@ -110,6 +227,8 @@ func main() -> void {
     l.timeout_ms = 300
     l.max_header_bytes = 1024
     l.max_body_bytes = cast[int64](100)
+    l.head_timeout_ms = 600
+    l.body_timeout_ms = 600
     spawn server(listen_on("127.0.0.1", port), l)
     str base = "http://127.0.0.1:{port}"
 
@@ -147,6 +266,28 @@ func main() -> void {
     int64 t0 = mono_ms()
     str slow = raw_exchange(port, "GET /healthz HTTP/1.1\r\nHost: x\r\n")
     fails += expect(slow == "" && mono_ms() - t0 < 2000, "a client that stops mid-request is dropped after the timeout")
+
+    // Whole-message deadlines (RV-H2): a byte every 50 ms never trips the
+    // 300 ms read timeout, but the head (or body) as a whole has 600 ms.
+    str drip = "x"
+    while (drip.len() < 64) {
+        drip = drip + drip
+    }
+    t0 = mono_ms()
+    str loris = trickle(port, "", "GET /healthz HTTP/1.1\r\nX-Slow: " + drip)
+    int64 took = mono_ms() - t0
+    fails += expect(loris.starts_with("HTTP/1.1 408 ") && loris.index_of("request headers took too long") >= 0 && loris.index_of("Connection: close") >= 0,
+        "a head trickled in a byte at a time: 408 at its deadline")
+    fails += expect(took >= 550 && took < 2500, "the head's deadline counts from its first byte: {took} ms")
+    t0 = mono_ms()
+    str slow_body = trickle(port, "POST /echo HTTP/1.1\r\nContent-Length: 64\r\n\r\n", drip)
+    took = mono_ms() - t0
+    fails += expect(slow_body.starts_with("HTTP/1.1 408 ") && slow_body.index_of("request body took too long") >= 0, "a body trickled in a byte at a time: 408 at its deadline")
+    fails += expect(took >= 550 && took < 2500, "the body's deadline counts from the end of the head: {took} ms")
+    str slow_chunks = trickle(port, "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", "1\r\na\r\n1\r\nb\r\n1\r\nc\r\n1\r\nd\r\n1\r\ne\r\n1\r\nf\r\n1\r\ng\r\n1\r\nh\r\n")
+    fails += expect(slow_chunks.starts_with("HTTP/1.1 408 "), "a chunked body trickled in: 408")
+    str quick = raw_exchange(port, "POST /echo HTTP/1.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+    fails += expect(quick.starts_with("HTTP/1.1 201 "), "a prompt request is unaffected by the deadlines")
 
     str ch_in = raw_exchange(port, "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n5\r\nhello\r\n6;x=1\r\n world\r\n0\r\nX-Trailer: 1\r\n\r\n")
     fails += expect(ch_in.index_of("\"got\": \"hello world\"") >= 0, "a chunked request body (with an extension and a trailer)")
@@ -200,9 +341,41 @@ func main() -> void {
     fails += expect(get(base + "/echo-header?plain").status == 200, "the server keeps serving after refusing one")
 
     int32 cport = port + 600
-    spawn chunked_server(listen_on("127.0.0.1", cport))
-    Response ch = get("http://127.0.0.1:{cport}/")
+    spawn canned_server(listen_on("127.0.0.1", cport))
+    str cbase = "http://127.0.0.1:{cport}"
+    Response ch = get(cbase + "/chunked")
     fails += expect(ch.body == "hello, world", "a chunked response is decoded: " + ch.body)
+    Response tc = get(cbase + "/to-close")
+    fails += expect(tc.body == "all of it", "a body that runs to the close: " + tc.body)
+
+    // The client's limits on a response (RV-H4).
+    str err = fetch_error(cbase + "/big", 65536, cast[int64](4999))
+    fails += expect(err == "http " + cbase + "/big: the response body is larger than the limit of 4999 bytes", "a Content-Length body over the limit is refused: " + err)
+    fails += expect(fetch_error(cbase + "/big", 65536, cast[int64](5000)) == "", "a body of exactly the limit is read")
+    err = fetch_error(cbase + "/big-chunked", 65536, cast[int64](4999))
+    fails += expect(err.ends_with("the response body is larger than the limit of 4999 bytes"), "a chunked body over the limit is refused: " + err)
+    fails += expect(fetch_error(cbase + "/big-chunked", 65536, cast[int64](5000)) == "", "a chunked body of exactly the limit is read")
+    err = fetch_error(cbase + "/big-to-close", 65536, cast[int64](4999))
+    fails += expect(err.ends_with("the response body is larger than the limit of 4999 bytes"), "a body to the close over the limit is refused: " + err)
+    err = fetch_error(cbase + "/huge-length", 65536, cast[int64](16777216))
+    fails += expect(err.ends_with("the response body is larger than the limit of 16777216 bytes"), "a huge Content-Length is refused before reading: " + err)
+    err = fetch_error(cbase + "/big-head", 1024, cast[int64](16777216))
+    fails += expect(err.ends_with("the response headers are larger than the limit of 1024 bytes"), "headers over the limit are refused: " + err)
+    ClientRequest dq = request("GET", cbase + "/big")
+    fails += expect(dq.max_header_bytes == 65536 && dq.max_body_bytes == 16777216, "the default limits: 64 KiB of headers, a 16 MiB body")
+
+    // A response that ends early throws; it is never cut short silently.
+    err = fetch_error(cbase + "/short", 65536, cast[int64](16777216))
+    fails += expect(err.ends_with("the body is shorter than its Content-Length (7 of 10 bytes missing)"), "a body short of its Content-Length throws: " + err)
+    err = fetch_error(cbase + "/cut-chunked", 65536, cast[int64](16777216))
+    fails += expect(err.ends_with("the chunked body ended before its last chunk"), "a chunked body without its last chunk throws: " + err)
+    err = fetch_error(cbase + "/cut-chunk", 65536, cast[int64](16777216))
+    fails += expect(err.ends_with("the chunked body ended before its last chunk"), "a chunk cut off mid-way throws: " + err)
+    err = fetch_error(cbase + "/cut-trailers", 65536, cast[int64](16777216))
+    fails += expect(err.ends_with("the chunked body ended before its trailers did"), "a chunked body cut off in its trailers throws: " + err)
+    fails += expect(throws_parse("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc"), "parse_response: a short Content-Length body throws")
+    fails += expect(throws_parse("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n"), "parse_response: a chunked body without its last chunk throws")
+    fails += expect(throws_parse("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n"), "parse_response: a chunked body without the end of its trailers throws")
 
     Url u = parse_url("https://[::1]:8443/a/b?c=d")
     fails += expect(u.https && u.host == "::1" && u.port == 8443 && u.target == "/a/b?c=d", "parse_url with IPv6 and a port")

@@ -10,17 +10,27 @@
 ///   q.tls = pinned("5f:3a:...")          // a device with a self-signed certificate
 ///   q.headers.push("Cookie: TOKEN=...")
 ///   q.timeout_ms = 5000
+///   q.max_body_bytes = 256 * 1024 * 1024   // a large download
 ///   Response s = fetch(q)
 ///   str? kind = header_of(s.headers, "content-type")
 ///
 /// A failure (refused, timed out, an untrusted certificate, a malformed
-/// answer) throws, saying why; an HTTP error status is a Response. Nothing a
+/// answer, one bigger than the request's limits, or one that ended early)
+/// throws, saying why; an HTTP error status is a Response. Nothing a
 /// program passes can add lines to the request: a method that isn't a token,
 /// a URL with a space or control character, or a header with a CR, LF or NUL
 /// is refused before connecting.
+///
+/// A response is never read without bound or cut short silently: its status
+/// line and headers may take `max_header_bytes` (64 KiB unless set) and its
+/// body `max_body_bytes` (16 MiB), and going past either throws as soon as
+/// it shows. A body shorter than its Content-Length, or a chunked body
+/// without its last chunk, throws. A body that runs to the close (neither
+/// Content-Length nor chunked) can't show it was cut short on plain http;
+/// over https a close without TLS's closing message throws.
 module std.http.client
 
-import std.http.{Response, Url, parse_url, parse_response, outgoing_request_problem}
+import std.http.{Response, ResponseReader, Url, parse_url, response_reader, outgoing_request_problem}
 import std.net.{Conn, connect_timeout, recv_timeout, send, close}
 import std.tls.{TlsConn, TlsOptions, verified}
 import std.tls as secure
@@ -32,15 +42,19 @@ pub struct ClientRequest {
     pub str url               // http://host[:port]/path or https://...
     pub List[str] headers     // "Name: value"; Host, Content-Length, Connection are added
     pub str body
-    pub int32 timeout_ms      // for the whole exchange
+    pub int32 timeout_ms      // for each read (and for connecting)
     pub TlsOptions tls        // how to check an https server (verified())
+    pub int32 max_header_bytes    // the response's status line and headers (and trailers)
+    pub int64 max_body_bytes      // the response body, as decoded
 }
 
-/// A request with no headers or body, a 30 s deadline, and https checked
-/// against the system's CAs.
+/// A request with no headers or body, 30 s for connecting and for each
+/// read, https checked against the system's CAs, and a response of at most
+/// 64 KiB of headers and a 16 MiB body.
 pub func request(str method, str url) -> ClientRequest {
     List[str] h = list_new()
-    return ClientRequest { method: method, url: url, headers: h, body: "", timeout_ms: 30000, tls: verified() }
+    return ClientRequest { method: method, url: url, headers: h, body: "", timeout_ms: 30000, tls: verified(),
+        max_header_bytes: 65536, max_body_bytes: cast[int64](16777216) }
 }
 
 /// GET `url`.
@@ -65,6 +79,7 @@ pub func post_json(str url, str body) -> Response {
 }
 
 /// Send `q` and read the whole response (the connection is closed after it).
+/// Throws when the response is malformed, over q's limits, or ends early.
 @cap(Network)
 pub func fetch(ClientRequest q) -> Response {
     Url u = parse_url(q.url)
@@ -99,65 +114,77 @@ pub func fetch(ClientRequest q) -> Response {
         msg = msg + "Content-Length: {q.body.len()}\r\n"
     }
     msg = msg + "Connection: close\r\n\r\n" + q.body
-    str raw = ""
     if (u.https) {
-        raw = exchange_tls(u, q, msg)
-    } else {
-        raw = exchange_tcp(u, q, msg)
+        return exchange_tls(u, q, msg)
     }
-    return parse_response(raw, q.method == "HEAD", q.url)
+    return exchange_tcp(u, q, msg)
 }
 
-/// TODO: what `exchange_tcp` does.
+/// The reader for q's response, with q's limits.
+func reader_for(ClientRequest q) -> ResponseReader {
+    return response_reader(q.url, q.method == "HEAD", q.max_header_bytes, q.max_body_bytes)
+}
+
+/// Send `msg` over TCP and read the response, until it is whole or the
+/// server closes. Throws (the connection closed) on a failure, a timeout,
+/// or a response the reader refuses.
 @cap(Network)
-func exchange_tcp(Url u, ClientRequest q, str msg) -> str {
+func exchange_tcp(Url u, ClientRequest q, str msg) -> Response {
+    ResponseReader r = reader_for(q)
     Conn c = connect_timeout(u.host, u.port, q.timeout_ms)
-    str all = ""
     try {
         discard send(c, msg)
         bool more = true
-        while (more) {
+        while (more && !r.done()) {
             str? got = recv_timeout(c, q.timeout_ms)
             if (got == null) {
-                throw("timed out after {q.timeout_ms} ms")
+                throw("http " + q.url + ": timed out after {q.timeout_ms} ms")
             }
             if (got!! == "") {
                 more = false
             } else {
-                all = all + got!!
+                r.feed(got!!)
             }
         }
     } catch (str e) {
         discard close(c)
-        throw("http " + q.url + ": " + e)
+        throw(with_url(q.url, e))
     }
     discard close(c)
-    return all
+    return r.finish()
 }
 
-/// TODO: what `exchange_tls` does.
+/// exchange_tcp over TLS.
 @cap(Network)
-func exchange_tls(Url u, ClientRequest q, str msg) -> str {
+func exchange_tls(Url u, ClientRequest q, str msg) -> Response {
+    ResponseReader r = reader_for(q)
     TlsConn c = secure.connect_timeout(u.host, u.port, q.tls, q.timeout_ms)
-    str all = ""
     try {
         discard secure.send(c, msg)
         bool more = true
-        while (more) {
+        while (more && !r.done()) {
             str? got = secure.recv_timeout(c, q.timeout_ms)
             if (got == null) {
-                throw("timed out after {q.timeout_ms} ms")
+                throw("http " + q.url + ": timed out after {q.timeout_ms} ms")
             }
             if (got!! == "") {
                 more = false
             } else {
-                all = all + got!!
+                r.feed(got!!)
             }
         }
     } catch (str e) {
         secure.close(c)
-        throw("http " + q.url + ": " + e)
+        throw(with_url(q.url, e))
     }
     secure.close(c)
-    return all
+    return r.finish()
+}
+
+/// `e`, said to be about `url` unless it already is (the reader's errors are).
+func with_url(str url, str e) -> str {
+    if (e.starts_with("http " + url + ": ")) {
+        return e
+    }
+    return "http " + url + ": " + e
 }
