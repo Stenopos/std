@@ -1,0 +1,428 @@
+/// Stenopos standard library — ChaCha20, Poly1305 and the
+/// AEAD_CHACHA20_POLY1305 construction (RFC 8439).
+/// Pure Stenopos, no FFI. A byte buffer is a List[int32] of values 0..255 (as in
+/// std.bytes).
+///
+///   List[int32] sealed = chacha20poly1305_seal(key, nonce, aad, plaintext)
+///   List[int32] opened = chacha20poly1305_open(key, nonce, aad, sealed)
+///                                             // throws if forged or damaged
+///
+/// The key is 32 bytes and the nonce 12. A nonce must never be used twice with
+/// the same key: a repeat reveals the xor of the two plaintexts and lets an
+/// attacker forge messages. Use a counter, or 12 random bytes for keys that
+/// seal few messages. `aad` is data that is authenticated but not encrypted
+/// (a header, a record number); it may be empty.
+///
+/// Every operation on the key and the data is a fixed sequence of additions,
+/// rotations, xors and multiplications: no branch and no memory access
+/// depends on a secret. The tag is compared in constant time, and `open`
+/// checks it before it decrypts anything. Tested against RFC 8439's vectors
+/// (§2.3.2 to §2.8.2 and appendix A).
+module std.crypto.chacha20poly1305
+
+import std.crypto.ct.{ct_eq}
+
+/// Sixteen 32-bit words: the ChaCha state, or one 64-byte block.
+struct Block16 {
+    uint32[16] w
+}
+
+/// `x` rotated left by `n` bits.
+func rotl(uint32 x, uint32 n) -> uint32 {
+    return (x << n) | (x >> (32 - n))
+}
+
+/// The little-endian 32-bit word at `b[off..off+4)`.
+func le32(List[int32] b, int64 off) -> uint32 {
+    return cast[uint32](b.get(off) & 255) | (cast[uint32](b.get(off + 1) & 255) << 8) | (cast[uint32](b.get(off + 2) & 255) << 16) | (cast[uint32](b.get(off + 3) & 255) << 24)
+}
+
+/// The ChaCha20 block function (RFC 8439 §2.3): twenty rounds of the state
+/// `s`, then `s` added back word by word.
+func chacha_core(Block16 s) -> Block16 {
+    uint32 x0 = s.w[0]
+    uint32 x1 = s.w[1]
+    uint32 x2 = s.w[2]
+    uint32 x3 = s.w[3]
+    uint32 x4 = s.w[4]
+    uint32 x5 = s.w[5]
+    uint32 x6 = s.w[6]
+    uint32 x7 = s.w[7]
+    uint32 x8 = s.w[8]
+    uint32 x9 = s.w[9]
+    uint32 x10 = s.w[10]
+    uint32 x11 = s.w[11]
+    uint32 x12 = s.w[12]
+    uint32 x13 = s.w[13]
+    uint32 x14 = s.w[14]
+    uint32 x15 = s.w[15]
+    int32 round = 0
+    while (round < 10) {
+        // Column round: QUARTERROUND(0, 4, 8, 12) ... (3, 7, 11, 15).
+        x0 = wrapping_add(x0, x4)
+        x12 = rotl(x12 ^ x0, 16)
+        x8 = wrapping_add(x8, x12)
+        x4 = rotl(x4 ^ x8, 12)
+        x0 = wrapping_add(x0, x4)
+        x12 = rotl(x12 ^ x0, 8)
+        x8 = wrapping_add(x8, x12)
+        x4 = rotl(x4 ^ x8, 7)
+        x1 = wrapping_add(x1, x5)
+        x13 = rotl(x13 ^ x1, 16)
+        x9 = wrapping_add(x9, x13)
+        x5 = rotl(x5 ^ x9, 12)
+        x1 = wrapping_add(x1, x5)
+        x13 = rotl(x13 ^ x1, 8)
+        x9 = wrapping_add(x9, x13)
+        x5 = rotl(x5 ^ x9, 7)
+        x2 = wrapping_add(x2, x6)
+        x14 = rotl(x14 ^ x2, 16)
+        x10 = wrapping_add(x10, x14)
+        x6 = rotl(x6 ^ x10, 12)
+        x2 = wrapping_add(x2, x6)
+        x14 = rotl(x14 ^ x2, 8)
+        x10 = wrapping_add(x10, x14)
+        x6 = rotl(x6 ^ x10, 7)
+        x3 = wrapping_add(x3, x7)
+        x15 = rotl(x15 ^ x3, 16)
+        x11 = wrapping_add(x11, x15)
+        x7 = rotl(x7 ^ x11, 12)
+        x3 = wrapping_add(x3, x7)
+        x15 = rotl(x15 ^ x3, 8)
+        x11 = wrapping_add(x11, x15)
+        x7 = rotl(x7 ^ x11, 7)
+        // Diagonal round: QUARTERROUND(0, 5, 10, 15) ... (3, 4, 9, 14).
+        x0 = wrapping_add(x0, x5)
+        x15 = rotl(x15 ^ x0, 16)
+        x10 = wrapping_add(x10, x15)
+        x5 = rotl(x5 ^ x10, 12)
+        x0 = wrapping_add(x0, x5)
+        x15 = rotl(x15 ^ x0, 8)
+        x10 = wrapping_add(x10, x15)
+        x5 = rotl(x5 ^ x10, 7)
+        x1 = wrapping_add(x1, x6)
+        x12 = rotl(x12 ^ x1, 16)
+        x11 = wrapping_add(x11, x12)
+        x6 = rotl(x6 ^ x11, 12)
+        x1 = wrapping_add(x1, x6)
+        x12 = rotl(x12 ^ x1, 8)
+        x11 = wrapping_add(x11, x12)
+        x6 = rotl(x6 ^ x11, 7)
+        x2 = wrapping_add(x2, x7)
+        x13 = rotl(x13 ^ x2, 16)
+        x8 = wrapping_add(x8, x13)
+        x7 = rotl(x7 ^ x8, 12)
+        x2 = wrapping_add(x2, x7)
+        x13 = rotl(x13 ^ x2, 8)
+        x8 = wrapping_add(x8, x13)
+        x7 = rotl(x7 ^ x8, 7)
+        x3 = wrapping_add(x3, x4)
+        x14 = rotl(x14 ^ x3, 16)
+        x9 = wrapping_add(x9, x14)
+        x4 = rotl(x4 ^ x9, 12)
+        x3 = wrapping_add(x3, x4)
+        x14 = rotl(x14 ^ x3, 8)
+        x9 = wrapping_add(x9, x14)
+        x4 = rotl(x4 ^ x9, 7)
+        round = round + 1
+    }
+    Block16 o = s
+    o.w[0] = wrapping_add(o.w[0], x0)
+    o.w[1] = wrapping_add(o.w[1], x1)
+    o.w[2] = wrapping_add(o.w[2], x2)
+    o.w[3] = wrapping_add(o.w[3], x3)
+    o.w[4] = wrapping_add(o.w[4], x4)
+    o.w[5] = wrapping_add(o.w[5], x5)
+    o.w[6] = wrapping_add(o.w[6], x6)
+    o.w[7] = wrapping_add(o.w[7], x7)
+    o.w[8] = wrapping_add(o.w[8], x8)
+    o.w[9] = wrapping_add(o.w[9], x9)
+    o.w[10] = wrapping_add(o.w[10], x10)
+    o.w[11] = wrapping_add(o.w[11], x11)
+    o.w[12] = wrapping_add(o.w[12], x12)
+    o.w[13] = wrapping_add(o.w[13], x13)
+    o.w[14] = wrapping_add(o.w[14], x14)
+    o.w[15] = wrapping_add(o.w[15], x15)
+    return o
+}
+
+/// The initial ChaCha20 state for `key` (32 bytes), block `counter` and
+/// `nonce` (12 bytes) (RFC 8439 §2.3).
+func chacha_state(List[int32] key, int64 counter, List[int32] nonce) -> Block16 {
+    Block16 s = Block16 { w: [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+    int64 i = 0
+    while (i < 8) {
+        s.w[4 + i] = le32(key, i * 4)
+        i = i + 1
+    }
+    s.w[12] = cast[uint32](counter & 0xffffffff)
+    s.w[13] = le32(nonce, 0)
+    s.w[14] = le32(nonce, 4)
+    s.w[15] = le32(nonce, 8)
+    return s
+}
+
+/// `data` xored with the ChaCha20 keystream from block `counter` on
+/// (arguments already checked).
+func chacha_xor(List[int32] key, List[int32] nonce, int64 counter, List[int32] data) -> List[int32] {
+    List[int32] out = list_new()
+    int64 blk = counter
+    int64 off = 0
+    while (off < data.len()) {
+        Block16 ks = chacha_core(chacha_state(key, blk, nonce))
+        int64 i = 0
+        while (i < 64 && off + i < data.len()) {
+            uint32 w = ks.w[i / 4]
+            int32 kb = cast[int32]((w >> cast[uint32]((i % 4) * 8)) & 255)
+            out.push((data.get(off + i) & 255) ^ kb)
+            i = i + 1
+        }
+        off = off + 64
+        blk = blk + 1
+    }
+    return out
+}
+
+/// Throw unless `key` is 32 bytes, `nonce` 12, and the blocks for `len`
+/// bytes from block `counter` on stay within the 32-bit block counter.
+func check_args(List[int32] key, List[int32] nonce, int64 counter, int64 len) -> void {
+    if (key.len() != 32) {
+        throw("chacha20: the key must be 32 bytes")
+    }
+    if (nonce.len() != 12) {
+        throw("chacha20: the nonce must be 12 bytes")
+    }
+    if (counter < 0 || counter > 4294967295) {
+        throw("chacha20: the block counter must be 0..2^32 - 1")
+    }
+    if (counter + (len + 63) / 64 > 4294967296) {
+        throw("chacha20: the data would run past the last block counter")
+    }
+}
+
+/// `data` encrypted (or decrypted: it is the same operation) with ChaCha20
+/// (RFC 8439 §2.4): xored with the keystream of `key` (32 bytes) and `nonce`
+/// (12 bytes), starting at block `counter` (1 in the AEAD; 0 makes the block
+/// that keys Poly1305). Gives confidentiality only, never integrity: use
+/// `chacha20poly1305_seal` unless a protocol says otherwise. Throws when the
+/// key or the nonce has the wrong length, or the counter would wrap.
+pub func chacha20(List[int32] key, List[int32] nonce, int64 counter, List[int32] data) -> List[int32] {
+    check_args(key, nonce, counter, data.len())
+    return chacha_xor(key, nonce, counter, data)
+}
+
+/// The 16-byte Poly1305 tag (RFC 8439 §2.5) of `msg` under the one-time key
+/// `key` (32 bytes: r, then s). A Poly1305 key must authenticate a single
+/// message; the AEAD derives a fresh one per nonce. Throws unless `key` is
+/// 32 bytes.
+pub func poly1305(List[int32] key, List[int32] msg) -> List[int32] {
+    if (key.len() != 32) {
+        throw("poly1305: the key must be 32 bytes")
+    }
+    // r, clamped, in five 26-bit limbs (poly1305-donna's layout).
+    int64 r0 = cast[int64](le32(key, 0)) & 0x3ffffff
+    int64 r1 = (cast[int64](le32(key, 3)) >> 2) & 0x3ffff03
+    int64 r2 = (cast[int64](le32(key, 6)) >> 4) & 0x3ffc0ff
+    int64 r3 = (cast[int64](le32(key, 9)) >> 6) & 0x3f03fff
+    int64 r4 = (cast[int64](le32(key, 12)) >> 8) & 0x00fffff
+    int64 s1 = r1 * 5
+    int64 s2 = r2 * 5
+    int64 s3 = r3 * 5
+    int64 s4 = r4 * 5
+    int64 h0 = 0
+    int64 h1 = 0
+    int64 h2 = 0
+    int64 h3 = 0
+    int64 h4 = 0
+    int64 off = 0
+    while (off < msg.len()) {
+        // The block, with the 0x01 byte after it: a full block's lands in bit
+        // 128 (hibit); a short last block is padded with it and zeros.
+        List[int32] blk = list_new()
+        int64 i = 0
+        while (i < 16 && off + i < msg.len()) {
+            blk.push(msg.get(off + i) & 255)
+            i = i + 1
+        }
+        int64 hibit = 1 << 24
+        if (i < 16) {
+            hibit = 0
+            blk.push(1)
+            while (blk.len() < 16) {
+                blk.push(0)
+            }
+        }
+        h0 = h0 + (cast[int64](le32(blk, 0)) & 0x3ffffff)
+        h1 = h1 + ((cast[int64](le32(blk, 3)) >> 2) & 0x3ffffff)
+        h2 = h2 + ((cast[int64](le32(blk, 6)) >> 4) & 0x3ffffff)
+        h3 = h3 + ((cast[int64](le32(blk, 9)) >> 6) & 0x3ffffff)
+        h4 = h4 + ((cast[int64](le32(blk, 12)) >> 8) | hibit)
+        // h = h * r mod 2^130 - 5 (2^130 = 5 folds the high limbs down).
+        int64 d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+        int64 d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+        int64 d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+        int64 d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+        int64 d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+        int64 c = d0 >> 26
+        h0 = d0 & 0x3ffffff
+        d1 = d1 + c
+        c = d1 >> 26
+        h1 = d1 & 0x3ffffff
+        d2 = d2 + c
+        c = d2 >> 26
+        h2 = d2 & 0x3ffffff
+        d3 = d3 + c
+        c = d3 >> 26
+        h3 = d3 & 0x3ffffff
+        d4 = d4 + c
+        c = d4 >> 26
+        h4 = d4 & 0x3ffffff
+        h0 = h0 + c * 5
+        c = h0 >> 26
+        h0 = h0 & 0x3ffffff
+        h1 = h1 + c
+        off = off + 16
+    }
+    // Carry fully, then compute h - p and keep it when it doesn't borrow.
+    int64 c = h1 >> 26
+    h1 = h1 & 0x3ffffff
+    h2 = h2 + c
+    c = h2 >> 26
+    h2 = h2 & 0x3ffffff
+    h3 = h3 + c
+    c = h3 >> 26
+    h3 = h3 & 0x3ffffff
+    h4 = h4 + c
+    c = h4 >> 26
+    h4 = h4 & 0x3ffffff
+    h0 = h0 + c * 5
+    c = h0 >> 26
+    h0 = h0 & 0x3ffffff
+    h1 = h1 + c
+    int64 g0 = h0 + 5
+    c = g0 >> 26
+    g0 = g0 & 0x3ffffff
+    int64 g1 = h1 + c
+    c = g1 >> 26
+    g1 = g1 & 0x3ffffff
+    int64 g2 = h2 + c
+    c = g2 >> 26
+    g2 = g2 & 0x3ffffff
+    int64 g3 = h3 + c
+    c = g3 >> 26
+    g3 = g3 & 0x3ffffff
+    int64 g4 = h4 + c - (1 << 26)
+    // g4 is negative exactly when h < p: then keep h, else take g.
+    int64 keep_h = 0 - ((g4 >> 63) & 1)
+    int64 take_g = -1 ^ keep_h
+    h0 = (h0 & keep_h) | (g0 & take_g)
+    h1 = (h1 & keep_h) | (g1 & take_g)
+    h2 = (h2 & keep_h) | (g2 & take_g)
+    h3 = (h3 & keep_h) | (g3 & take_g)
+    h4 = (h4 & keep_h) | ((g4 & 0x3ffffff) & take_g)
+    // h mod 2^128 as four 32-bit words, plus s.
+    int64 w0 = (h0 | (h1 << 26)) & 0xffffffff
+    int64 w1 = ((h1 >> 6) | (h2 << 20)) & 0xffffffff
+    int64 w2 = ((h2 >> 12) | (h3 << 14)) & 0xffffffff
+    int64 w3 = ((h3 >> 18) | (h4 << 8)) & 0xffffffff
+    int64 f = w0 + cast[int64](le32(key, 16))
+    w0 = f & 0xffffffff
+    f = w1 + cast[int64](le32(key, 20)) + (f >> 32)
+    w1 = f & 0xffffffff
+    f = w2 + cast[int64](le32(key, 24)) + (f >> 32)
+    w2 = f & 0xffffffff
+    f = w3 + cast[int64](le32(key, 28)) + (f >> 32)
+    w3 = f & 0xffffffff
+    List[int32] tag = list_new()
+    for (w in [w0, w1, w2, w3]) {
+        tag.push(cast[int32](w & 255))
+        tag.push(cast[int32]((w >> 8) & 255))
+        tag.push(cast[int32]((w >> 16) & 255))
+        tag.push(cast[int32]((w >> 24) & 255))
+    }
+    return tag
+}
+
+/// The Poly1305 tag of the AEAD (RFC 8439 §2.8): the one-time key from
+/// ChaCha20 block 0, over aad, padding, the ciphertext, padding and both
+/// lengths as 64-bit little-endian numbers.
+func aead_tag(List[int32] key, List[int32] nonce, List[int32] aad, List[int32] ct, int64 ct_len) -> List[int32] {
+    List[int32] zeros = list_new()
+    while (zeros.len() < 32) {
+        zeros.push(0)
+    }
+    @sensitive List[int32] otk = chacha_xor(key, nonce, 0, zeros)
+    List[int32] mac = list_new()
+    for (b in aad) {
+        mac.push(b & 255)
+    }
+    while (mac.len() % 16 != 0) {
+        mac.push(0)
+    }
+    int64 i = 0
+    while (i < ct_len) {
+        mac.push(ct.get(i) & 255)
+        i = i + 1
+    }
+    while (mac.len() % 16 != 0) {
+        mac.push(0)
+    }
+    for (n in [aad.len(), ct_len]) {
+        int64 sh = 0
+        while (sh < 64) {
+            mac.push(cast[int32]((n >> sh) & 255))
+            sh = sh + 8
+        }
+    }
+    return poly1305(otk, mac)
+}
+
+/// Encrypt and authenticate `plaintext`, and authenticate `aad`, under `key`
+/// (32 bytes) and `nonce` (12 bytes, never reused with this key): the
+/// ciphertext (as long as the plaintext) followed by the 16-byte tag (RFC
+/// 8439 §2.8). Throws when the key or nonce has the wrong length, or the
+/// plaintext passes 256 GiB.
+pub func chacha20poly1305_seal(List[int32] key, List[int32] nonce, List[int32] aad, List[int32] plaintext) -> List[int32] {
+    check_args(key, nonce, 1, plaintext.len())
+    List[int32] sealed = chacha_xor(key, nonce, 1, plaintext)
+    int64 n = sealed.len()
+    for (b in aead_tag(key, nonce, aad, sealed, n)) {
+        sealed.push(b)
+    }
+    return sealed
+}
+
+/// Check and decrypt `sealed` (a ciphertext followed by its 16-byte tag, as
+/// `chacha20poly1305_seal` makes) with `key`, `nonce` and `aad`, and return
+/// the plaintext. Throws "chacha20poly1305_open: the message is forged or
+/// damaged" when the tag is wrong (the data, the aad, the nonce or the key
+/// differ from the sealer's) or `sealed` is shorter than a tag, and throws
+/// when the key or nonce has the wrong length. The tag is checked in
+/// constant time before anything is decrypted, so a forgery yields no
+/// plaintext at all.
+pub func chacha20poly1305_open(List[int32] key, List[int32] nonce, List[int32] aad, List[int32] sealed) -> List[int32] {
+    int64 n = sealed.len() - 16
+    if (n < 0) {
+        n = 0
+    }
+    check_args(key, nonce, 1, n)
+    if (sealed.len() < 16) {
+        throw("chacha20poly1305_open: the message is forged or damaged")
+    }
+    List[int32] tag = list_new()
+    int64 i = n
+    while (i < sealed.len()) {
+        tag.push(sealed.get(i) & 255)
+        i = i + 1
+    }
+    if (!ct_eq(aead_tag(key, nonce, aad, sealed, n), tag)) {
+        throw("chacha20poly1305_open: the message is forged or damaged")
+    }
+    List[int32] ct = list_new()
+    i = 0
+    while (i < n) {
+        ct.push(sealed.get(i))
+        i = i + 1
+    }
+    return chacha_xor(key, nonce, 1, ct)
+}
