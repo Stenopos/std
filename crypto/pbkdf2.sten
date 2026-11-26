@@ -1,0 +1,117 @@
+/// Stenopos standard library — PBKDF2-HMAC-SHA256 (RFC 8018 §5.2).
+/// Pure Stenopos, no FFI. A byte buffer is a List[int32] of values 0..255 (as in
+/// std.bytes).
+///
+/// PBKDF2 derives a key from a password by iterating HMAC, so that each guess
+/// costs an attacker `iterations` HMACs. For new password storage prefer
+/// scrypt (std.crypto.scrypt), which also costs memory; PBKDF2 is here for
+/// the formats that require it. Tested against RFC 7914 §11's vectors.
+///
+/// The SHA-256 states after the key's inner and outer blocks are computed once
+/// and reused, so each iteration costs two compressions, as in every serious
+/// implementation.
+module std.crypto.pbkdf2
+
+import std.crypto.sha256.{sha256, sha256_block, sha256_finish, sha256_init}
+
+/// The SHA-256 state after one block: the key padded to 64 bytes, each byte
+/// xored with `pad` (0x36 for HMAC's inner hash, 0x5c for the outer).
+func keyed_state(List[int32] k, int32 pad) -> List[uint32] {
+    @sensitive List[int32] blk = list_new()
+    for (b in k) {
+        blk.push(b ^ pad)
+    }
+    while (blk.len() < 64) {
+        blk.push(pad)
+    }
+    List[uint32] st = sha256_init()
+    sha256_block(st, blk, 0)
+    return st
+}
+
+/// Hash the 32 bytes at the start of `blk` from the state `start`, and write
+/// the 32-byte digest back over them. `blk` holds, after those 32 bytes, the
+/// padding for a 96-byte message (one keyed block before it), so one
+/// compression does it.
+func digest_in_place(List[uint32] start, List[int32] blk) -> void {
+    List[uint32] st = start.clone()
+    sha256_block(st, blk, 0)
+    int64 i = 0
+    while (i < 8) {
+        uint32 v = st.get(i)
+        blk.set(i * 4, cast[int32](v >> 24))
+        blk.set(i * 4 + 1, cast[int32]((v >> 16) & 255))
+        blk.set(i * 4 + 2, cast[int32]((v >> 8) & 255))
+        blk.set(i * 4 + 3, cast[int32](v & 255))
+        i = i + 1
+    }
+}
+
+/// `dk_len` bytes derived from `password` and `salt` with `iterations`
+/// rounds of HMAC-SHA256 (RFC 8018 §5.2). Throws when `iterations` is below
+/// 1 or `dk_len` is negative or above 2^32 - 1 blocks of 32 bytes.
+pub func pbkdf2_hmac_sha256(List[int32] password, List[int32] salt, int64 iterations, int64 dk_len) -> List[int32] {
+    if (iterations < 1) {
+        throw("pbkdf2_hmac_sha256: iterations must be at least 1")
+    }
+    if (dk_len < 0 || dk_len > 4294967295 * 32) {
+        throw("pbkdf2_hmac_sha256: dk_len out of range")
+    }
+    @sensitive List[int32] k = list_new()
+    if (password.len() > 64) {
+        k = sha256(password)
+    } else {
+        for (b in password) {
+            k.push(b & 255)
+        }
+    }
+    List[uint32] inner = keyed_state(k, 0x36)
+    List[uint32] outer = keyed_state(k, 0x5c)
+    // The block every iteration after the first hashes: 32 bytes of message,
+    // 0x80, zeros, and the bit length of 64 + 32 bytes (768 = 0x300).
+    @sensitive List[int32] blk = list_new()
+    while (blk.len() < 64) {
+        blk.push(0)
+    }
+    blk.set(32, 128)
+    blk.set(62, 3)
+    List[int32] out = list_new()
+    int64 index = 1
+    while (out.len() < dk_len) {
+        // U1 = HMAC(P, S || INT(index)).
+        List[int32] first = list_new()
+        for (b in salt) {
+            first.push(b & 255)
+        }
+        first.push(cast[int32]((index >> 24) & 255))
+        first.push(cast[int32]((index >> 16) & 255))
+        first.push(cast[int32]((index >> 8) & 255))
+        first.push(cast[int32](index & 255))
+        List[int32] ih = sha256_finish(inner.clone(), first, 64)
+        @sensitive List[int32] u = sha256_finish(outer.clone(), ih, 64)
+        @sensitive List[int32] t = u.clone()
+        int64 j = 0
+        while (j < 32) {
+            blk.set(j, u.get(j))
+            j = j + 1
+        }
+        int64 it = 1
+        while (it < iterations) {
+            digest_in_place(inner, blk)
+            digest_in_place(outer, blk)
+            j = 0
+            while (j < 32) {
+                t.set(j, t.get(j) ^ blk.get(j))
+                j = j + 1
+            }
+            it = it + 1
+        }
+        for (b in t) {
+            if (out.len() < dk_len) {
+                out.push(b)
+            }
+        }
+        index = index + 1
+    }
+    return out
+}

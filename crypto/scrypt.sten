@@ -1,0 +1,282 @@
+/// Stenopos standard library — scrypt (RFC 7914), the memory-hard password
+/// hash and key derivation function.
+/// Pure Stenopos, no FFI. A byte buffer is a List[int32] of values 0..255 (as in
+/// std.bytes).
+///
+///   List[int32] key = scrypt(password, salt, 32768, 8, 1, 32)
+///
+/// Each guess costs an attacker `128 * n * r` bytes of memory as well as
+/// time, which is what makes scrypt hard to speed up with dedicated hardware.
+/// The salt must be random and unique per password (16 bytes or more); store
+/// it, and the parameters, beside the hash. Its memory accesses depend on the
+/// password (as scrypt's design has it), so an attacker who shares the
+/// machine's cache could learn about it from timing. Tested against RFC
+/// 7914's vectors (§8 to §12).
+module std.crypto.scrypt
+
+import std.crypto.pbkdf2.{pbkdf2_hmac_sha256}
+
+/// The most memory scrypt will use for its table V, in bytes (2 GiB): larger
+/// parameters throw rather than exhaust the machine.
+func max_memory() -> int64 {
+    return 2147483648
+}
+
+/// Sixteen 32-bit words: one 64-byte Salsa20 block.
+struct Block16 {
+    uint32[16] w
+}
+
+/// `x` rotated left by `n` bits.
+func rotl(uint32 x, uint32 n) -> uint32 {
+    return (x << n) | (x >> (32 - n))
+}
+
+/// The Salsa20/8 core (RFC 7914 §3) of the block `b`: eight rounds, then the
+/// input added back word by word.
+func salsa_core(Block16 b) -> Block16 {
+    uint32 x0 = b.w[0]
+    uint32 x1 = b.w[1]
+    uint32 x2 = b.w[2]
+    uint32 x3 = b.w[3]
+    uint32 x4 = b.w[4]
+    uint32 x5 = b.w[5]
+    uint32 x6 = b.w[6]
+    uint32 x7 = b.w[7]
+    uint32 x8 = b.w[8]
+    uint32 x9 = b.w[9]
+    uint32 x10 = b.w[10]
+    uint32 x11 = b.w[11]
+    uint32 x12 = b.w[12]
+    uint32 x13 = b.w[13]
+    uint32 x14 = b.w[14]
+    uint32 x15 = b.w[15]
+    int32 round = 0
+    while (round < 8) {
+        // Columns.
+        x4 = x4 ^ rotl(wrapping_add(x0, x12), 7)
+        x8 = x8 ^ rotl(wrapping_add(x4, x0), 9)
+        x12 = x12 ^ rotl(wrapping_add(x8, x4), 13)
+        x0 = x0 ^ rotl(wrapping_add(x12, x8), 18)
+        x9 = x9 ^ rotl(wrapping_add(x5, x1), 7)
+        x13 = x13 ^ rotl(wrapping_add(x9, x5), 9)
+        x1 = x1 ^ rotl(wrapping_add(x13, x9), 13)
+        x5 = x5 ^ rotl(wrapping_add(x1, x13), 18)
+        x14 = x14 ^ rotl(wrapping_add(x10, x6), 7)
+        x2 = x2 ^ rotl(wrapping_add(x14, x10), 9)
+        x6 = x6 ^ rotl(wrapping_add(x2, x14), 13)
+        x10 = x10 ^ rotl(wrapping_add(x6, x2), 18)
+        x3 = x3 ^ rotl(wrapping_add(x15, x11), 7)
+        x7 = x7 ^ rotl(wrapping_add(x3, x15), 9)
+        x11 = x11 ^ rotl(wrapping_add(x7, x3), 13)
+        x15 = x15 ^ rotl(wrapping_add(x11, x7), 18)
+        // Rows.
+        x1 = x1 ^ rotl(wrapping_add(x0, x3), 7)
+        x2 = x2 ^ rotl(wrapping_add(x1, x0), 9)
+        x3 = x3 ^ rotl(wrapping_add(x2, x1), 13)
+        x0 = x0 ^ rotl(wrapping_add(x3, x2), 18)
+        x6 = x6 ^ rotl(wrapping_add(x5, x4), 7)
+        x7 = x7 ^ rotl(wrapping_add(x6, x5), 9)
+        x4 = x4 ^ rotl(wrapping_add(x7, x6), 13)
+        x5 = x5 ^ rotl(wrapping_add(x4, x7), 18)
+        x11 = x11 ^ rotl(wrapping_add(x10, x9), 7)
+        x8 = x8 ^ rotl(wrapping_add(x11, x10), 9)
+        x9 = x9 ^ rotl(wrapping_add(x8, x11), 13)
+        x10 = x10 ^ rotl(wrapping_add(x9, x8), 18)
+        x12 = x12 ^ rotl(wrapping_add(x15, x14), 7)
+        x13 = x13 ^ rotl(wrapping_add(x12, x15), 9)
+        x14 = x14 ^ rotl(wrapping_add(x13, x12), 13)
+        x15 = x15 ^ rotl(wrapping_add(x14, x13), 18)
+        round = round + 2
+    }
+    Block16 o = b
+    o.w[0] = wrapping_add(o.w[0], x0)
+    o.w[1] = wrapping_add(o.w[1], x1)
+    o.w[2] = wrapping_add(o.w[2], x2)
+    o.w[3] = wrapping_add(o.w[3], x3)
+    o.w[4] = wrapping_add(o.w[4], x4)
+    o.w[5] = wrapping_add(o.w[5], x5)
+    o.w[6] = wrapping_add(o.w[6], x6)
+    o.w[7] = wrapping_add(o.w[7], x7)
+    o.w[8] = wrapping_add(o.w[8], x8)
+    o.w[9] = wrapping_add(o.w[9], x9)
+    o.w[10] = wrapping_add(o.w[10], x10)
+    o.w[11] = wrapping_add(o.w[11], x11)
+    o.w[12] = wrapping_add(o.w[12], x12)
+    o.w[13] = wrapping_add(o.w[13], x13)
+    o.w[14] = wrapping_add(o.w[14], x14)
+    o.w[15] = wrapping_add(o.w[15], x15)
+    return o
+}
+
+/// The little-endian 32-bit words of `b` (a multiple of 4 bytes long).
+func words_of(List[int32] b) -> List[uint32] {
+    List[uint32] w = list_new()
+    int64 i = 0
+    while (i + 3 < b.len()) {
+        w.push(cast[uint32](b.get(i) & 255) | (cast[uint32](b.get(i + 1) & 255) << 8) | (cast[uint32](b.get(i + 2) & 255) << 16) | (cast[uint32](b.get(i + 3) & 255) << 24))
+        i = i + 4
+    }
+    return w
+}
+
+/// The bytes of the little-endian words `w`.
+func bytes_of(List[uint32] w) -> List[int32] {
+    List[int32] b = list_new()
+    for (v in w) {
+        b.push(cast[int32](v & 255))
+        b.push(cast[int32]((v >> 8) & 255))
+        b.push(cast[int32]((v >> 16) & 255))
+        b.push(cast[int32](v >> 24))
+    }
+    return b
+}
+
+/// scryptBlockMix (RFC 7914 §4) of the 2r 64-byte blocks in `b` (32r
+/// words), returned as a new list.
+func block_mix(List[uint32] b, int64 r) -> List[uint32] {
+    int64 nwords = 32 * r
+    Block16 x = Block16 { w: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+    int64 k = 0
+    while (k < 16) {
+        x.w[k] = b.get(nwords - 16 + k)
+        k = k + 1
+    }
+    List[uint32] y = b.clone()
+    int64 i = 0
+    while (i < 2 * r) {
+        k = 0
+        while (k < 16) {
+            x.w[k] = x.w[k] ^ b.get(i * 16 + k)
+            k = k + 1
+        }
+        x = salsa_core(x)
+        // Even blocks go to the first half of the output, odd to the second.
+        int64 dst = (i / 2) * 16
+        if (i % 2 == 1) {
+            dst = (r + i / 2) * 16
+        }
+        k = 0
+        while (k < 16) {
+            y.set(dst + k, x.w[k])
+            k = k + 1
+        }
+        i = i + 1
+    }
+    return y
+}
+
+/// scryptROMix (RFC 7914 §5) of the 32r words `b` with cost `n`.
+func romix(List[uint32] b, int64 r, int64 n) -> List[uint32] {
+    int64 nwords = 32 * r
+    List[uint32] x = b.clone()
+    @sensitive List[uint32] v = list_new()
+    int64 i = 0
+    while (i < n) {
+        for (w in x) {
+            v.push(w)
+        }
+        x = block_mix(x, r)
+        i = i + 1
+    }
+    i = 0
+    while (i < n) {
+        // Integerify: the first word of the last 64-byte block, mod n (a
+        // power of two that fits in 32 bits).
+        int64 j = cast[int64](x.get(nwords - 16)) & (n - 1)
+        int64 base = j * nwords
+        int64 k = 0
+        while (k < nwords) {
+            x.set(k, x.get(k) ^ v.get(base + k))
+            k = k + 1
+        }
+        x = block_mix(x, r)
+        i = i + 1
+    }
+    return x
+}
+
+/// The Salsa20/8 core of the 64 bytes `input`, as bytes. Exposed so that the
+/// building blocks can be checked against RFC 7914 §8; scrypt users never
+/// need it. Throws unless `input` is 64 bytes.
+pub func scrypt_salsa20_8(List[int32] input) -> List[int32] {
+    if (input.len() != 64) {
+        throw("scrypt_salsa20_8: the input must be 64 bytes")
+    }
+    List[uint32] w = words_of(input)
+    Block16 x = Block16 { w: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+    int64 k = 0
+    while (k < 16) {
+        x.w[k] = w.get(k)
+        k = k + 1
+    }
+    x = salsa_core(x)
+    k = 0
+    while (k < 16) {
+        w.set(k, x.w[k])
+        k = k + 1
+    }
+    return bytes_of(w)
+}
+
+/// scryptBlockMix with block size `r` of the 128r bytes `input`, as bytes
+/// (RFC 7914 §4, checked against §9). Throws unless `r` is at least 1 and
+/// `input` is 128r bytes.
+pub func scrypt_block_mix(List[int32] input, int64 r) -> List[int32] {
+    if (r < 1 || input.len() != 128 * r) {
+        throw("scrypt_block_mix: the input must be 128 * r bytes")
+    }
+    return bytes_of(block_mix(words_of(input), r))
+}
+
+/// scryptROMix with block size `r` and cost `n` of the 128r bytes `input`,
+/// as bytes (RFC 7914 §5, checked against §10). Throws on parameters scrypt
+/// would refuse, or unless `input` is 128r bytes.
+pub func scrypt_romix(List[int32] input, int64 r, int64 n) -> List[int32] {
+    if (r < 1 || n < 2 || n > 4294967296 || (n & (n - 1)) != 0 || input.len() != 128 * r) {
+        throw("scrypt_romix: bad parameters")
+    }
+    return bytes_of(romix(words_of(input), r, n))
+}
+
+/// `dk_len` bytes derived from `password` and `salt` with scrypt (RFC 7914
+/// §6): cost `n` (a power of two above 1; memory and time grow with it),
+/// block size `r` and parallelism `p`. The memory used is 128 * n * r bytes
+/// (n = 32768, r = 8 is 32 MiB, a sound choice for interactive logins in
+/// 2026). Throws when `n` is not a power of two in 2..2^32, `r` or `p` is
+/// below 1, p * r reaches 2^30, `n` reaches 2^(16r), the memory would pass
+/// 2 GiB, or `dk_len` is negative.
+pub func scrypt(List[int32] password, List[int32] salt, int64 n, int64 r, int64 p, int64 dk_len) -> List[int32] {
+    if (n < 2 || n > 4294967296 || (n & (n - 1)) != 0) {
+        throw("scrypt: n must be a power of two from 2 to 2^32")
+    }
+    if (r < 1 || p < 1 || r > 1073741823 || p > 1073741823 || r * p >= 1073741824) {
+        throw("scrypt: r and p must be at least 1, and r * p below 2^30")
+    }
+    if (r < 4 && n >= (cast[int64](1) << (16 * r))) {
+        throw("scrypt: n must be below 2^(128 * r / 8)")
+    }
+    if (n > max_memory() / (128 * r)) {
+        throw("scrypt: n * r needs more than 2 GiB of memory")
+    }
+    if (dk_len < 0) {
+        throw("scrypt: dk_len must not be negative")
+    }
+    int64 blen = 128 * r
+    @sensitive List[int32] b = pbkdf2_hmac_sha256(password, salt, 1, p * blen)
+    @sensitive List[int32] mixed = list_new()
+    int64 i = 0
+    while (i < p) {
+        List[int32] chunk = list_new()
+        int64 k = 0
+        while (k < blen) {
+            chunk.push(b.get(i * blen + k))
+            k = k + 1
+        }
+        for (v in bytes_of(romix(words_of(chunk), r, n))) {
+            mixed.push(v)
+        }
+        i = i + 1
+    }
+    return pbkdf2_hmac_sha256(password, mixed, 1, dk_len)
+}

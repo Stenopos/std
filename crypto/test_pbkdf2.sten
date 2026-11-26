@@ -1,0 +1,53 @@
+/// Tests for std.crypto.pbkdf2: RFC 7914 §11's PBKDF2-HMAC-SHA-256 vectors
+/// (one iteration, and 80000), an output that is not a whole number of
+/// blocks, a password longer than a block (checked against Python's
+/// hashlib), and the arguments that throw.
+module std.crypto.pbkdf2_tests
+
+import std.bytes.{from_str}
+import std.crypto.pbkdf2.{pbkdf2_hmac_sha256}
+import std.hex.{hex_encode}
+
+/// Compare a result with the expected hex; print ok or FAIL, return 1 on FAIL.
+func expect_hex(List[int32] got, str want, str name) -> int32 {
+    str g = hex_encode(got)
+    if (g == want) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}: got {g}")
+    return 1
+}
+
+/// 1 (and a FAIL line) unless PBKDF2 with these arguments throws.
+func expect_throw(int64 iterations, int64 dk_len, str name) -> int32 {
+    // The arguments are named locals: a temporary passed straight to a call
+    // that throws is not freed on the unwind (a compiler leak, reported).
+    List[int32] p = from_str("p")
+    List[int32] s = from_str("s")
+    try {
+        List[int32] out = pbkdf2_hmac_sha256(p, s, iterations, dk_len)
+        println("  FAIL {name}: no throw, {out.len()} bytes")
+        return 1
+    } catch (Error e) {
+        println("  ok   {name}")
+    }
+    return 0
+}
+
+/// Run every check; exit non-zero on any failure.
+func main() -> void {
+    int32 fails = 0
+    println("std.crypto pbkdf2 tests:")
+    fails += expect_hex(pbkdf2_hmac_sha256(from_str("passwd"), from_str("salt"), 1, 64), "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783", "RFC 7914 §11: P=passwd, S=salt, c=1, dkLen=64")
+    fails += expect_hex(pbkdf2_hmac_sha256(from_str("Password"), from_str("NaCl"), 80000, 64), "4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d", "RFC 7914 §11: P=Password, S=NaCl, c=80000, dkLen=64")
+    fails += expect_hex(pbkdf2_hmac_sha256(from_str("passwd"), from_str("salt"), 1, 20), "55ac046e56e3089fec1691c22544b605f9418521", "a 20-byte output is the first 20 bytes")
+    fails += expect_hex(pbkdf2_hmac_sha256(from_str("a password that is longer than the sixty-four bytes of a SHA-256 block"), from_str("salt"), 3, 40), "380b749a0ec3f6b5fd0195bf75316fb118645f2196f08570bf14d49212312a4e74349b9e56edb641", "a password longer than a block is hashed first")
+    fails += expect_hex(pbkdf2_hmac_sha256(from_str("passwd"), from_str("salt"), 1, 0), "", "a 0-byte output")
+    fails += expect_throw(0, 32, "0 iterations throws")
+    fails += expect_throw(1, 0 - 1, "a negative length throws")
+    if (fails > 0) {
+        fail("FAIL: {fails} check(s) failed")
+    }
+    println("PASS: all std.crypto pbkdf2 checks passed")
+}

@@ -1,0 +1,59 @@
+/// Tests for std.crypto.scrypt: RFC 7914's vectors for the Salsa20/8 core
+/// (§8), scryptBlockMix (§9), scryptROMix (§10) and scrypt itself (§12),
+/// and the parameters that throw. §12's last vector (N = 1048576, 1 GiB of
+/// memory) is left out: at this implementation's speed it takes minutes, and
+/// N = 16384 already runs the same code at r = 8.
+module std.crypto.scrypt_tests
+
+import std.bytes.{from_str}
+import std.crypto.scrypt.{scrypt, scrypt_block_mix, scrypt_romix, scrypt_salsa20_8}
+import std.hex.{hex_decode, hex_encode}
+
+/// Compare a result with the expected hex; print ok or FAIL, return 1 on FAIL.
+func expect_hex(List[int32] got, str want, str name) -> int32 {
+    str g = hex_encode(got)
+    if (g == want) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}: got {g}")
+    return 1
+}
+
+/// 1 (and a FAIL line) unless scrypt with these parameters throws.
+func expect_throw(int64 n, int64 r, int64 p, str name) -> int32 {
+    // The arguments are named locals: a temporary passed straight to a call
+    // that throws is not freed on the unwind (a compiler leak, reported).
+    List[int32] pw = from_str("p")
+    List[int32] salt = from_str("s")
+    try {
+        List[int32] out = scrypt(pw, salt, n, r, p, 16)
+        println("  FAIL {name}: no throw, {out.len()} bytes")
+        return 1
+    } catch (Error e) {
+        println("  ok   {name}")
+    }
+    return 0
+}
+
+/// Run every check; exit non-zero on any failure.
+func main() -> void {
+    int32 fails = 0
+    println("std.crypto scrypt tests:")
+    fails += expect_hex(scrypt_salsa20_8(hex_decode("7e879a214f3ec9867ca940e641718f26baee555b8c61c1b50df846116dcd3b1dee24f319df9b3d8514121e4b5ac5aa3276021d2909c74829edebc68db8b8c25e")), "a41f859c6608cc993b81cacb020cef05044b2181a2fd337dfd7b1c6396682f29b4393168e3c9e6bcfe6bc5b7a06d96bae424cc102c91745c24ad673dc7618f81", "RFC 7914 §8: Salsa20/8 core")
+    fails += expect_hex(scrypt_block_mix(hex_decode("f7ce0b653d2d72a4108cf5abe912ffdd777616dbbb27a70e8204f3ae2d0f6fad89f68f4811d1e87bcc3bd7400a9ffd29094f0184639574f39ae5a1315217bcd7894991447213bb226c25b54da86370fbcd984380374666bb8ffcb5bf40c254b067d27c51ce4ad5fed829c90b505a571b7f4d1cad6a523cda770e67bceaaf7e89"), 1), "a41f859c6608cc993b81cacb020cef05044b2181a2fd337dfd7b1c6396682f29b4393168e3c9e6bcfe6bc5b7a06d96bae424cc102c91745c24ad673dc7618f8120edc975323881a80540f64c162dcd3c21077cfe5f8d5fe2b1a4168f953678b77d3b3d803b60e4ab920996e59b4d53b65d2a225877d5edf5842cb9f14eefe425", "RFC 7914 §9: scryptBlockMix, r = 1")
+    fails += expect_hex(scrypt_romix(hex_decode("f7ce0b653d2d72a4108cf5abe912ffdd777616dbbb27a70e8204f3ae2d0f6fad89f68f4811d1e87bcc3bd7400a9ffd29094f0184639574f39ae5a1315217bcd7894991447213bb226c25b54da86370fbcd984380374666bb8ffcb5bf40c254b067d27c51ce4ad5fed829c90b505a571b7f4d1cad6a523cda770e67bceaaf7e89"), 1, 16), "79ccc193629debca047f0b70604bf6b62ce3dd4a9626e355fafc6198e6ea2b46d58413673b99b029d665c357601fb426a0b2f4bba200ee9f0a43d19b571a9c71ef1142e65d5a266fddca832ce59faa7cac0b9cf1be2bffca300d01ee387619c4ae12fd4438f203a0e4e1c47ec314861f4e9087cb33396a6873e8f9d2539a4b8e", "RFC 7914 §10: scryptROMix, r = 1, N = 16")
+    fails += expect_hex(scrypt(from_str(""), from_str(""), 16, 1, 1, 64), "77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906", "RFC 7914 §12: P=\"\", S=\"\", N=16, r=1, p=1")
+    fails += expect_hex(scrypt(from_str("password"), from_str("NaCl"), 1024, 8, 16, 64), "fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640", "RFC 7914 §12: P=password, S=NaCl, N=1024, r=8, p=16")
+    fails += expect_hex(scrypt(from_str("pleaseletmein"), from_str("SodiumChloride"), 16384, 8, 1, 64), "7023bdcb3afd7348461c06cd81fd38ebfda8fbba904f8e3ea9b543f6545da1f2d5432955613f0fcf62d49705242a9af9e61e85dc0d651e40dfcf017b45575887", "RFC 7914 §12: P=pleaseletmein, S=SodiumChloride, N=16384, r=8, p=1")
+    fails += expect_throw(15, 1, 1, "n not a power of two throws")
+    fails += expect_throw(1, 1, 1, "n = 1 throws")
+    fails += expect_throw(16, 0, 1, "r = 0 throws")
+    fails += expect_throw(16, 1, 0, "p = 0 throws")
+    fails += expect_throw(65536, 1, 1, "n = 2^16 with r = 1 throws")
+    fails += expect_throw(4194304, 8, 1, "4 GiB of memory throws")
+    if (fails > 0) {
+        fail("FAIL: {fails} check(s) failed")
+    }
+    println("PASS: all std.crypto scrypt checks passed")
+}
