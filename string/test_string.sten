@@ -5,6 +5,7 @@ module std.string.tests
 
 import std.string.{is_space, is_digit, is_alpha, is_alnum, is_upper, is_lower}
 import std.string.{is_empty, matches_at, starts_with, ends_with, index_of, contains, count}
+import std.string.{last_index_of, replace}
 import std.string.{split, join, repeat_str, trim, trim_start, trim_end}
 import std.string.{to_upper, to_lower, pad_left, pad_right, from_code_point}
 
@@ -72,6 +73,17 @@ func test_queries() -> int32 {
     // as int32 even in int64 contexts, which trips llc — see report)
     fails += expect(index_of("abcabc", "zz") < 0, "index_of miss")
     fails += expect(index_of("abc", "") == 0, "index_of empty needle")
+    fails += expect(last_index_of("abcabc", "bc") == 4, "last_index_of last hit")
+    fails += expect(last_index_of("abcabc", "zz") < 0, "last_index_of miss")
+    fails += expect(last_index_of("abc", "") == 3, "last_index_of empty needle")
+    fails += expect(last_index_of("ab", "abc") < 0, "last_index_of longer needle")
+    fails += expect(last_index_of("a", "abc") == index_of("a", "abc"), "last_index_of much longer needle is -1")
+    fails += expect_str(replace("Hello, World!", "World", "Stenopos"), "Hello, Stenopos!", "replace")
+    fails += expect_str(replace("aaa", "aa", "b"), "ba", "replace left to right")
+    fails += expect_str(replace("a-b-c", "-", ""), "abc", "replace with empty")
+    fails += expect_str(replace("abc", "", "x"), "abc", "replace empty old")
+    fails += expect_str(replace("abc", "zz", "x"), "abc", "replace no match")
+    fails += expect_str(replace("", "a", "b"), "", "replace in empty")
     fails += expect(contains("systems language", "lang"), "contains hit")
     fails += expect(!contains("systems language", "LANG"), "contains is case-sensitive")
     fails += expect(count("aaaa", "aa") == 2, "count non-overlapping")

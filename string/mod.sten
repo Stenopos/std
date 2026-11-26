@@ -117,6 +117,47 @@ pub func index_of(str s, str needle) -> int64 {
     return not_found
 }
 
+/// Byte offset of the last occurrence of `needle` in `s`, or -1 if absent.
+/// An empty needle is found at the end, offset `s.len()`.
+pub func last_index_of(str s, str needle) -> int64 {
+    int64 not_found = 0
+    not_found -= 1
+    int64 i = s.len() - needle.len()
+    while (i >= 0) {
+        if (matches_at(s, needle, i)) {
+            return i
+        }
+        i -= 1
+    }
+    return not_found
+}
+
+/// A copy of `s` with every non-overlapping occurrence of `old` replaced by
+/// `new`, scanning left to right: replace("aaa", "aa", "b") is "ba". An
+/// empty `old` matches nothing, so `s` comes back unchanged.
+pub func replace(str s, str old, str new) -> str {
+    int64 m = old.len()
+    if (m == 0) {
+        return s.clone()
+    }
+    List[str] out = list_new()
+    int64 n = s.len()
+    int64 start = 0
+    int64 i = 0
+    while (i <= n - m) {
+        if (matches_at(s, old, i)) {
+            out.push(s.substring(start, i))
+            out.push(new.clone())
+            i += m
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    out.push(s.substring(start, n))
+    return out.join()
+}
+
 /// True when `needle` occurs anywhere in `s`.
 pub func contains(str s, str needle) -> bool {
     return index_of(s, needle) >= 0
