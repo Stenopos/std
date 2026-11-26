@@ -147,7 +147,7 @@ func word_at(List[int32] p, int64 j) -> uint64 {
     return w
 }
 
-/// The SHA512 digest of `msg`: 16 bytes.
+/// The SHA512 digest of `msg`: 64 bytes.
 pub func sha512(List[int32] msg) -> List[int32] {
     List[uint64] kk = round_constants()
     List[uint64] h = initial_hash()

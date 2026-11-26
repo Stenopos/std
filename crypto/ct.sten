@@ -1,0 +1,42 @@
+/// Stenopos standard library — constant-time helpers for byte buffers.
+/// Pure Stenopos, no FFI. A byte buffer is a List[int32] of values 0..255 (as in
+/// std.bytes).
+///
+/// Comparing a secret (a MAC tag, a token, a password hash) with `==` or
+/// std.bytes' `bytes_eq` stops at the first differing byte, so the time taken
+/// tells an attacker how many leading bytes they guessed right. `ct_eq` looks
+/// at every byte whatever it finds; only the lengths, which are public, may
+/// end it early.
+module std.crypto.ct
+
+/// True when `a` and `b` have the same length and the same bytes, in time
+/// that depends only on the lengths, never on the contents. Use it for every
+/// comparison involving a secret: MAC tags, tokens, password hashes.
+pub func ct_eq(List[int32] a, List[int32] b) -> bool {
+    if (a.len() != b.len()) {
+        return false
+    }
+    secret[int32] diff = secret(0)
+    int64 i = 0
+    while (i < a.len()) {
+        diff = diff | ((a.get(i) ^ b.get(i)) & 255)
+        i = i + 1
+    }
+    return declassify(diff) == 0
+}
+
+/// True when `a` and `b` hold the same text, in time that depends only on
+/// their lengths. For comparing secrets that arrive as strings (a token from
+/// a header, a one-time code typed by a user).
+pub func ct_eq_str(str a, str b) -> bool {
+    if (a.len() != b.len()) {
+        return false
+    }
+    secret[int32] diff = secret(0)
+    int64 i = 0
+    while (i < a.len()) {
+        diff = diff | (a.byte_at(i) ^ b.byte_at(i))
+        i = i + 1
+    }
+    return declassify(diff) == 0
+}

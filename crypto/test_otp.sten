@@ -1,0 +1,96 @@
+/// Tests for std.crypto.otp: RFC 4226 appendix D (HOTP, counts 0 to 9) and
+/// RFC 6238 appendix B (TOTP, every row and mode). RFC 6238's text names one
+/// 20-byte secret for all three modes, but its table was computed, like its
+/// reference code, with the secret repeated to the hash's length (32 bytes
+/// for SHA-256, 64 for SHA-512; erratum 2866): those are the seeds used here.
+module std.crypto.otp_tests
+
+import std.crypto.otp.{OtpHash, hotp, hotp_with, totp, totp_verify, totp_with}
+import std.bytes.{from_str}
+
+/// Compare two strings; print ok or FAIL, return 1 on FAIL.
+func expect_str(str got, str want, str name) -> int32 {
+    if (got == want) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}: got {got}")
+    return 1
+}
+
+/// Print ok or FAIL for a condition; 1 on FAIL.
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}")
+    return 1
+}
+
+/// 1 (and a FAIL line) unless hotp with `digits` digits throws.
+func expect_digits_throw(int32 digits, str name) -> int32 {
+    List[int32] key = from_str("12345678901234567890")
+    try {
+        str c = hotp(key, 0, digits)
+        println("  FAIL {name}: no throw, {c}")
+        return 1
+    } catch (Error e) {
+        println("  ok   {name}")
+    }
+    return 0
+}
+
+/// Run every check; exit non-zero on any failure.
+func main() -> void {
+    int32 fails = 0
+    println("std.crypto otp tests:")
+    List[int32] rfc4226 = from_str("12345678901234567890")
+    List[int32] seed1 = from_str("12345678901234567890")
+    List[int32] seed256 = from_str("12345678901234567890123456789012")
+    List[int32] seed512 = from_str("1234567890123456789012345678901234567890123456789012345678901234")
+    fails += expect_str(hotp(rfc4226, 0, 6), "755224", "HOTP RFC 4226 count 0")
+    fails += expect_str(hotp(rfc4226, 1, 6), "287082", "HOTP RFC 4226 count 1")
+    fails += expect_str(hotp(rfc4226, 2, 6), "359152", "HOTP RFC 4226 count 2")
+    fails += expect_str(hotp(rfc4226, 3, 6), "969429", "HOTP RFC 4226 count 3")
+    fails += expect_str(hotp(rfc4226, 4, 6), "338314", "HOTP RFC 4226 count 4")
+    fails += expect_str(hotp(rfc4226, 5, 6), "254676", "HOTP RFC 4226 count 5")
+    fails += expect_str(hotp(rfc4226, 6, 6), "287922", "HOTP RFC 4226 count 6")
+    fails += expect_str(hotp(rfc4226, 7, 6), "162583", "HOTP RFC 4226 count 7")
+    fails += expect_str(hotp(rfc4226, 8, 6), "399871", "HOTP RFC 4226 count 8")
+    fails += expect_str(hotp(rfc4226, 9, 6), "520489", "HOTP RFC 4226 count 9")
+    fails += expect_str(totp_with(seed1, 59, 30, 8, OtpHash.Sha1), "94287082", "TOTP RFC 6238 59 SHA1")
+    fails += expect_str(totp_with(seed256, 59, 30, 8, OtpHash.Sha256), "46119246", "TOTP RFC 6238 59 SHA256")
+    fails += expect_str(totp_with(seed512, 59, 30, 8, OtpHash.Sha512), "90693936", "TOTP RFC 6238 59 SHA512")
+    fails += expect_str(totp_with(seed1, 1111111109, 30, 8, OtpHash.Sha1), "07081804", "TOTP RFC 6238 1111111109 SHA1")
+    fails += expect_str(totp_with(seed256, 1111111109, 30, 8, OtpHash.Sha256), "68084774", "TOTP RFC 6238 1111111109 SHA256")
+    fails += expect_str(totp_with(seed512, 1111111109, 30, 8, OtpHash.Sha512), "25091201", "TOTP RFC 6238 1111111109 SHA512")
+    fails += expect_str(totp_with(seed1, 1111111111, 30, 8, OtpHash.Sha1), "14050471", "TOTP RFC 6238 1111111111 SHA1")
+    fails += expect_str(totp_with(seed256, 1111111111, 30, 8, OtpHash.Sha256), "67062674", "TOTP RFC 6238 1111111111 SHA256")
+    fails += expect_str(totp_with(seed512, 1111111111, 30, 8, OtpHash.Sha512), "99943326", "TOTP RFC 6238 1111111111 SHA512")
+    fails += expect_str(totp_with(seed1, 1234567890, 30, 8, OtpHash.Sha1), "89005924", "TOTP RFC 6238 1234567890 SHA1")
+    fails += expect_str(totp_with(seed256, 1234567890, 30, 8, OtpHash.Sha256), "91819424", "TOTP RFC 6238 1234567890 SHA256")
+    fails += expect_str(totp_with(seed512, 1234567890, 30, 8, OtpHash.Sha512), "93441116", "TOTP RFC 6238 1234567890 SHA512")
+    fails += expect_str(totp_with(seed1, 2000000000, 30, 8, OtpHash.Sha1), "69279037", "TOTP RFC 6238 2000000000 SHA1")
+    fails += expect_str(totp_with(seed256, 2000000000, 30, 8, OtpHash.Sha256), "90698825", "TOTP RFC 6238 2000000000 SHA256")
+    fails += expect_str(totp_with(seed512, 2000000000, 30, 8, OtpHash.Sha512), "38618901", "TOTP RFC 6238 2000000000 SHA512")
+    fails += expect_str(totp_with(seed1, 20000000000, 30, 8, OtpHash.Sha1), "65353130", "TOTP RFC 6238 20000000000 SHA1")
+    fails += expect_str(totp_with(seed256, 20000000000, 30, 8, OtpHash.Sha256), "77737706", "TOTP RFC 6238 20000000000 SHA256")
+    fails += expect_str(totp_with(seed512, 20000000000, 30, 8, OtpHash.Sha512), "47863826", "TOTP RFC 6238 20000000000 SHA512")
+    fails += expect_str(hotp_with(rfc4226, 1, 8, OtpHash.Sha1), "94287082", "HOTP with 8 digits keeps the leading digits")
+    fails += expect_str(hotp(rfc4226, 7, 10), "0082162583", "HOTP with 10 digits pads with zeros")
+    fails += expect_str(totp(seed1, 59, 8), "94287082", "totp: 30 s steps and SHA-1 by default")
+    fails += expect(totp_verify(seed1, "287082", 59, 6, 0), "totp_verify: the current code")
+    fails += expect(!totp_verify(seed1, "287083", 59, 6, 1), "totp_verify: a wrong code")
+    fails += expect(totp_verify(seed1, "287082", 89, 6, 1), "totp_verify: the previous step inside the window")
+    fails += expect(!totp_verify(seed1, "287082", 89, 6, 0), "totp_verify: the previous step outside the window")
+    fails += expect(totp_verify(seed1, "359152", 59, 6, 1), "totp_verify: the next step inside the window")
+    fails += expect(totp_verify(seed1, "755224", 10, 6, 1), "totp_verify: step 0 with the window reaching below it")
+    fails += expect(!totp_verify(seed1, "28708", 59, 6, 1), "totp_verify: a short code")
+    fails += expect_digits_throw(5, "hotp: 5 digits throws")
+    fails += expect_digits_throw(11, "hotp: 11 digits throws")
+    if (fails > 0) {
+        fail("FAIL: {fails} check(s) failed")
+    }
+    println("PASS: all std.crypto otp checks passed")
+}

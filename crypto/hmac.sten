@@ -1,0 +1,90 @@
+/// Stenopos standard library — HMAC (RFC 2104) over SHA-1, SHA-256 and SHA-512.
+/// Pure Stenopos, no FFI. A byte buffer is a List[int32] of values 0..255 (as in
+/// std.bytes).
+///
+/// HMAC(K, m) = H((K' ^ opad) || H((K' ^ ipad) || m)), where K' is the key
+/// padded with zeros to the hash's block size (64 bytes for SHA-1 and SHA-256,
+/// 128 for SHA-512), or first hashed when it is longer than a block. Any key
+/// length is accepted; RFC 2104 recommends at least the digest's length.
+/// Tested against RFC 4231's vectors (SHA-256, SHA-512) and RFC 2202's
+/// (SHA-1). Check a received tag with `hmac_sha256_verify` (or `ct_eq`),
+/// never with `==`.
+module std.crypto.hmac
+
+import std.crypto.ct.{ct_eq}
+import std.crypto.sha1.{sha1}
+import std.crypto.sha256.{sha256}
+import std.crypto.sha512.{sha512}
+
+/// The digest of `m` with the hash `alg` names: 1 SHA-1, 256 SHA-256, 512
+/// SHA-512.
+func digest(int32 alg, List[int32] m) -> List[int32] {
+    if (alg == 1) {
+        return sha1(m)
+    }
+    if (alg == 256) {
+        return sha256(m)
+    }
+    return sha512(m)
+}
+
+/// HMAC of `msg` under `key` with the hash `alg` names (see `digest`),
+/// whose block is `block` bytes.
+func hmac(int32 alg, int64 block, List[int32] key, List[int32] msg) -> List[int32] {
+    @sensitive List[int32] k = list_new()
+    if (key.len() > block) {
+        k = digest(alg, key)
+    } else {
+        for (b in key) {
+            k.push(b & 255)
+        }
+    }
+    while (k.len() < block) {
+        k.push(0)
+    }
+    @sensitive List[int32] inner = list_new()
+    for (b in k) {
+        inner.push(b ^ 0x36)
+    }
+    for (b in msg) {
+        inner.push(b & 255)
+    }
+    List[int32] ih = digest(alg, inner)
+    @sensitive List[int32] outer = list_new()
+    for (b in k) {
+        outer.push(b ^ 0x5c)
+    }
+    for (b in ih) {
+        outer.push(b)
+    }
+    return digest(alg, outer)
+}
+
+/// HMAC-SHA1 of `msg` under `key`: 20 bytes. For HOTP/TOTP and older
+/// protocols; prefer HMAC-SHA256 for anything new.
+pub func hmac_sha1(List[int32] key, List[int32] msg) -> List[int32] {
+    return hmac(1, 64, key, msg)
+}
+
+/// HMAC-SHA256 of `msg` under `key`: 32 bytes.
+pub func hmac_sha256(List[int32] key, List[int32] msg) -> List[int32] {
+    return hmac(256, 64, key, msg)
+}
+
+/// HMAC-SHA512 of `msg` under `key`: 64 bytes.
+pub func hmac_sha512(List[int32] key, List[int32] msg) -> List[int32] {
+    return hmac(512, 128, key, msg)
+}
+
+/// True when `tag` is the HMAC-SHA256 of `msg` under `key`. The comparison
+/// takes the same time whichever byte differs, so a forger learns nothing
+/// from it. A tag of any other length than 32 bytes is false.
+pub func hmac_sha256_verify(List[int32] key, List[int32] msg, List[int32] tag) -> bool {
+    return ct_eq(hmac_sha256(key, msg), tag)
+}
+
+/// True when `tag` is the HMAC-SHA512 of `msg` under `key`, compared in
+/// constant time (see `hmac_sha256_verify`). Any length but 64 is false.
+pub func hmac_sha512_verify(List[int32] key, List[int32] msg, List[int32] tag) -> bool {
+    return ct_eq(hmac_sha512(key, msg), tag)
+}

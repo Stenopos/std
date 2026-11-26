@@ -1,8 +1,10 @@
-/// Tests for std.crypto.sha256 and std.crypto.sha512. Expected digests come
-/// from an independent implementation (Python's hashlib), for messages on both
-/// sides of every padding boundary; the "abc" vectors are FIPS 180-4's.
+/// Tests for std.crypto.sha1, std.crypto.sha256 and std.crypto.sha512. Expected
+/// digests come from an independent implementation (Python's hashlib), for
+/// messages on both sides of every padding boundary; the "abc" and 448-bit
+/// vectors are FIPS 180-4's.
 module std.crypto.sha_tests
 
+import std.crypto.sha1.{sha1, sha1_str}
 import std.crypto.sha256.{sha256, sha256_str}
 import std.crypto.sha512.{sha512, sha512_str}
 import std.hex.{hex_encode}
@@ -69,6 +71,18 @@ func main() -> void {
     fails += expect_hex(sha512(msg(200)), "5d625ba6509497bd2ca98040de4ae84cdf2ecd52a5340287d3ca2e4fb1eeb5435ad15f7775f714e2ae44173e6a8838902c223d223bf324cdd01c93626d9de5ae", "sha512 200 bytes")
     fails += expect_hex(sha256(msg(1000)), "5097e7d587352f5097062ae679f37bda5802d9f875aba14c8cb4d1a188ada179", "sha256 1000 bytes")
     fails += expect_hex(sha512(msg(1000)), "b41d42e106eca6bf57123566b7ed1550c37d33af23afbfa8e302dfd44c988b3003a26b4140ef42f535e66ea424e7c4a31616307269e6d520a6508f726da23d0a", "sha512 1000 bytes")
+    fails += expect_hex(sha1_str("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d", "sha1 abc (FIPS 180-4)")
+    fails += expect_hex(sha1_str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"), "84983e441c3bd26ebaae4aa1f95129e5e54670f1", "sha1 448-bit message (FIPS 180-4)")
+    fails += expect_hex(sha1(msg(0)), "da39a3ee5e6b4b0d3255bfef95601890afd80709", "sha1 0 bytes")
+    fails += expect_hex(sha1(msg(1)), "5d1be7e9dda1ee8896be5b7e34a85ee16452a7b4", "sha1 1 bytes")
+    fails += expect_hex(sha1(msg(55)), "749bbefb28edc4638b28b2b9a9e03ab9a4032b90", "sha1 55 bytes")
+    fails += expect_hex(sha1(msg(56)), "a5b6e9c29d201c774753ff8e7fb64931656f5e63", "sha1 56 bytes")
+    fails += expect_hex(sha1(msg(63)), "d1a454409359fc372b4d22b3cea6488d6ba1be00", "sha1 63 bytes")
+    fails += expect_hex(sha1(msg(64)), "39a0d8b645ad85f1f976731ed112ac9455e28b78", "sha1 64 bytes")
+    fails += expect_hex(sha1(msg(65)), "d0c96e18890114a14716e9686528d2e3fdba8d9e", "sha1 65 bytes")
+    fails += expect_hex(sha1(msg(119)), "562ecf8a430f8e1056e3619bae33628e9a1d0a4e", "sha1 119 bytes")
+    fails += expect_hex(sha1(msg(120)), "353f6d2bf0e91aa91b74a2e0b3f297510f7d825f", "sha1 120 bytes")
+    fails += expect_hex(sha1(msg(1000)), "414475341017ec91703435a6f290324818f983e9", "sha1 1000 bytes")
     if (fails > 0) {
         fail("FAIL: {fails} check(s) failed")
     }

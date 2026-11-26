@@ -1,0 +1,125 @@
+/// Stenopos standard library — SHA-1 (FIPS 180-4).
+/// Pure Stenopos, no FFI. A byte buffer is a List[int32] of values 0..255 (as in
+/// std.bytes).
+///
+/// SHA-1 is broken for collision resistance: never use it to sign or to
+/// fingerprint data an attacker can choose. It is here because HOTP and TOTP
+/// (RFC 4226, RFC 6238) are defined on HMAC-SHA1, and HMAC does not depend on
+/// collision resistance. Not constant-time with respect to the message
+/// length, which is public; the data itself only flows through fixed-time
+/// operations.
+module std.crypto.sha1
+
+/// `x` rotated left by `n` bits.
+func rotl(uint32 x, uint32 n) -> uint32 {
+    return (x << n) | (x >> (32 - n))
+}
+
+/// Run the compression function on the 64 bytes of `data` starting at
+/// `off`, updating the five words of `h` in place.
+func sha1_block(List[uint32] h, List[int32] data, int64 off) -> void {
+    uint32[80] w = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    int64 t = 0
+    while (t < 16) {
+        int64 p = off + t * 4
+        uint32 b0 = cast[uint32](data.get(p) & 255)
+        uint32 b1 = cast[uint32](data.get(p + 1) & 255)
+        uint32 b2 = cast[uint32](data.get(p + 2) & 255)
+        uint32 b3 = cast[uint32](data.get(p + 3) & 255)
+        w[t] = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+        t = t + 1
+    }
+    while (t < 80) {
+        w[t] = rotl(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1)
+        t = t + 1
+    }
+    uint32 a = h.get(0)
+    uint32 b = h.get(1)
+    uint32 c = h.get(2)
+    uint32 d = h.get(3)
+    uint32 e = h.get(4)
+    t = 0
+    while (t < 80) {
+        uint32 f = 0
+        uint32 k = 0
+        if (t < 20) {
+            f = (b & c) | (~b & d)
+            k = 0x5a827999
+        } else if (t < 40) {
+            f = b ^ c ^ d
+            k = 0x6ed9eba1
+        } else if (t < 60) {
+            f = (b & c) | (b & d) | (c & d)
+            k = 0x8f1bbcdc
+        } else {
+            f = b ^ c ^ d
+            k = 0xca62c1d6
+        }
+        uint32 tmp = wrapping_add(wrapping_add(wrapping_add(rotl(a, 5), f), wrapping_add(e, k)), w[t])
+        e = d
+        d = c
+        c = rotl(b, 30)
+        b = a
+        a = tmp
+        t = t + 1
+    }
+    h.set(0, wrapping_add(h.get(0), a))
+    h.set(1, wrapping_add(h.get(1), b))
+    h.set(2, wrapping_add(h.get(2), c))
+    h.set(3, wrapping_add(h.get(3), d))
+    h.set(4, wrapping_add(h.get(4), e))
+}
+
+/// The SHA-1 digest of `msg`: 20 bytes.
+pub func sha1(List[int32] msg) -> List[int32] {
+    List[uint32] h = list_new()
+    h.push(0x67452301)
+    h.push(0xefcdab89)
+    h.push(0x98badcfe)
+    h.push(0x10325476)
+    h.push(0xc3d2e1f0)
+    List[int32] p = list_new()
+    for (b in msg) {
+        p.push(b & 255)
+    }
+    p.push(128)
+    while (p.len() % 64 != 56) {
+        p.push(0)
+    }
+    uint64 nbits = wrapping_mul(cast[uint64](msg.len()), 8)
+    int32 sh = 56
+    while (sh >= 0) {
+        p.push(cast[int32]((nbits >> cast[uint64](sh)) & 255))
+        sh = sh - 8
+    }
+    int64 off = 0
+    while (off < p.len()) {
+        sha1_block(h, p, off)
+        off = off + 64
+    }
+    List[int32] out = list_new()
+    for (v in h) {
+        int32 s = 24
+        while (s >= 0) {
+            out.push(cast[int32]((v >> cast[uint32](s)) & 255))
+            s = s - 8
+        }
+    }
+    return out
+}
+
+/// The SHA-1 digest of a string's bytes.
+pub func sha1_str(str s) -> List[int32] {
+    List[int32] b = list_new()
+    int64 i = 0
+    while (i < s.len()) {
+        b.push(s.byte_at(i))
+        i = i + 1
+    }
+    return sha1(b)
+}

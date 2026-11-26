@@ -1,0 +1,116 @@
+/// Stenopos standard library — one-time passwords: HOTP (RFC 4226) and TOTP
+/// (RFC 6238), the codes authenticator apps show.
+/// Pure Stenopos, no FFI. A byte buffer is a List[int32] of values 0..255 (as in
+/// std.bytes).
+///
+///   str code = totp(secret, unix(), 6)                 // what the app shows now
+///   bool ok = totp_verify(secret, typed, unix(), 6, 1) // allow one step of drift
+///
+/// The secret is the raw key, not its base32 text (decode that first). HOTP
+/// counts events; TOTP counts 30-second steps since the Unix epoch. Both use
+/// HMAC-SHA1 unless `OtpHash` says otherwise, as authenticator apps do. A
+/// verifier must also refuse a code it has accepted before (keep the last
+/// step that succeeded): a code stays valid for its whole step.
+module std.crypto.otp
+
+import std.crypto.ct.{ct_eq_str}
+import std.crypto.hmac.{hmac_sha1, hmac_sha256, hmac_sha512}
+
+/// The HMAC hash an OTP uses. SHA-1 is the default of RFC 4226 and of
+/// authenticator apps; RFC 6238 allows SHA-256 and SHA-512 as well.
+pub enum OtpHash : int32 {
+    Sha1 = 1
+    Sha256 = 256
+    Sha512 = 512
+}
+
+/// The HOTP value for the 64-bit `counter` under `key` with hash `h`, as a
+/// decimal string of `digits` digits (leading zeros kept). Throws unless
+/// `digits` is 6..10 (RFC 4226 §5.3 asks for at least 6).
+pub func hotp_with(List[int32] key, int64 counter, int32 digits, OtpHash h) -> str {
+    if (digits < 6 || digits > 10) {
+        throw("hotp: digits must be 6..10")
+    }
+    List[int32] msg = list_new()
+    int64 sh = 56
+    while (sh >= 0) {
+        msg.push(cast[int32]((counter >> sh) & 255))
+        sh = sh - 8
+    }
+    List[int32] mac = list_new()
+    match (h) {
+        case OtpHash.Sha1: mac = hmac_sha1(key, msg)
+        case OtpHash.Sha256: mac = hmac_sha256(key, msg)
+        case OtpHash.Sha512: mac = hmac_sha512(key, msg)
+    }
+    // Dynamic truncation (RFC 4226 §5.3): 31 bits from the offset the last
+    // nibble names.
+    int64 off = mac.get(mac.len() - 1) & 15
+    int64 bin = (cast[int64](mac.get(off) & 127) << 24) | (cast[int64](mac.get(off + 1)) << 16) | (cast[int64](mac.get(off + 2)) << 8) | cast[int64](mac.get(off + 3))
+    int64 modulus = 1
+    int32 i = 0
+    while (i < digits) {
+        modulus = modulus * 10
+        i = i + 1
+    }
+    str code = "{bin % modulus}"
+    while (code.len() < digits) {
+        code = "0" + code
+    }
+    return code
+}
+
+/// The HOTP value (RFC 4226, HMAC-SHA1) for event `counter` under `key`, as
+/// `digits` decimal digits. Throws unless `digits` is 6..10.
+pub func hotp(List[int32] key, int64 counter, int32 digits) -> str {
+    return hotp_with(key, counter, digits, OtpHash.Sha1)
+}
+
+/// The TOTP value (RFC 6238) at Unix time `unix` (seconds): the HOTP value
+/// of the number of `step`-second intervals since the epoch, with hash `h`.
+/// Throws when `unix` is negative, `step` is not positive, or `digits` is
+/// not 6..10.
+pub func totp_with(List[int32] key, int64 unix, int64 step, int32 digits, OtpHash h) -> str {
+    if (unix < 0) {
+        throw("totp: the time must not be before 1970")
+    }
+    if (step <= 0) {
+        throw("totp: the time step must be positive")
+    }
+    return hotp_with(key, unix / step, digits, h)
+}
+
+/// The TOTP value an authenticator app shows at Unix time `unix`: 30-second
+/// steps, HMAC-SHA1, `digits` digits (usually 6). Throws as `totp_with`.
+pub func totp(List[int32] key, int64 unix, int32 digits) -> str {
+    return totp_with(key, unix, 30, digits, OtpHash.Sha1)
+}
+
+/// True when `code` is the `digits`-digit TOTP value (30-second steps,
+/// HMAC-SHA1) at `unix` or within `window` steps of it either way, to allow
+/// for clock drift (RFC 6238 §5.2 recommends at most one). Every candidate is
+/// computed and compared in constant time, so the time taken does not tell
+/// which step matched or how much of the code was right. Throws as
+/// `totp_with`, and when `window` is negative or above 10.
+pub func totp_verify(List[int32] key, str code, int64 unix, int32 digits, int32 window) -> bool {
+    if (window < 0 || window > 10) {
+        throw("totp_verify: window must be 0..10 steps")
+    }
+    if (digits < 6 || digits > 10) {
+        throw("hotp: digits must be 6..10")
+    }
+    if (unix < 0) {
+        throw("totp: the time must not be before 1970")
+    }
+    int64 t = unix / 30
+    bool found = false
+    int64 d = 0 - cast[int64](window)
+    while (d <= window) {
+        if (t + d >= 0) {
+            bool same = ct_eq_str(hotp_with(key, t + d, digits, OtpHash.Sha1), code)
+            found = found || same
+        }
+        d = d + 1
+    }
+    return found
+}

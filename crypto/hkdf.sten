@@ -1,0 +1,71 @@
+/// Stenopos standard library — HKDF-SHA256 (RFC 5869).
+/// Pure Stenopos, no FFI. A byte buffer is a List[int32] of values 0..255 (as in
+/// std.bytes).
+///
+/// HKDF turns input keying material (a Diffie-Hellman shared secret, a master
+/// key) into one or more strong keys. `hkdf_sha256_extract` concentrates the
+/// input's entropy into a 32-byte pseudorandom key; `hkdf_sha256_expand`
+/// stretches that into as many bytes as needed, bound to an `info` label so
+/// that keys for different purposes come out independent. `hkdf_sha256`
+/// does both. Tested against RFC 5869's SHA-256 vectors (appendix A).
+module std.crypto.hkdf
+
+import std.crypto.hmac.{hmac_sha256}
+
+/// The pseudorandom key (32 bytes) HKDF extracts from `ikm` with `salt`
+/// (RFC 5869 §2.2). An empty salt stands for 32 zero bytes, as the RFC says.
+pub func hkdf_sha256_extract(List[int32] salt, List[int32] ikm) -> List[int32] {
+    if (salt.len() == 0) {
+        List[int32] zeros = list_new()
+        while (zeros.len() < 32) {
+            zeros.push(0)
+        }
+        return hmac_sha256(zeros, ikm)
+    }
+    return hmac_sha256(salt, ikm)
+}
+
+/// `length` bytes of output keying material expanded from the pseudorandom
+/// key `prk` and the context label `info` (RFC 5869 §2.3). Throws when
+/// `length` is negative or above 8160 (255 blocks of 32 bytes, the RFC's
+/// limit), or when `prk` is shorter than 32 bytes.
+pub func hkdf_sha256_expand(List[int32] prk, List[int32] info, int64 length) -> List[int32] {
+    if (length < 0 || length > 255 * 32) {
+        throw("hkdf_sha256_expand: length must be 0..8160 bytes")
+    }
+    if (prk.len() < 32) {
+        throw("hkdf_sha256_expand: the pseudorandom key must be at least 32 bytes")
+    }
+    List[int32] okm = list_new()
+    List[int32] t = list_new()
+    int32 counter = 1
+    while (okm.len() < length) {
+        List[int32] input = list_new()
+        for (b in t) {
+            input.push(b)
+        }
+        for (b in info) {
+            input.push(b & 255)
+        }
+        input.push(counter)
+        t = hmac_sha256(prk, input)
+        for (b in t) {
+            if (okm.len() < length) {
+                okm.push(b)
+            }
+        }
+        counter = counter + 1
+    }
+    return okm
+}
+
+/// HKDF-SHA256 in one call: extract a key from `ikm` with `salt`, then
+/// expand it to `length` bytes for the purpose `info` names. Throws as
+/// `hkdf_sha256_expand` does.
+pub func hkdf_sha256(List[int32] salt, List[int32] ikm, List[int32] info, int64 length) -> List[int32] {
+    if (length < 0 || length > 255 * 32) {
+        throw("hkdf_sha256: length must be 0..8160 bytes")
+    }
+    List[int32] prk = hkdf_sha256_extract(salt, ikm)
+    return hkdf_sha256_expand(prk, info, length)
+}

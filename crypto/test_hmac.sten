@@ -1,0 +1,94 @@
+/// Tests for std.crypto.hmac and std.crypto.ct. HMAC-SHA-256 and HMAC-SHA-512
+/// are checked against every test case of RFC 4231 (case 5's output is
+/// truncated to 128 bits there, so only that prefix is compared), and
+/// HMAC-SHA-1 against RFC 2202's.
+module std.crypto.hmac_tests
+
+import std.crypto.ct.{ct_eq, ct_eq_str}
+import std.crypto.hmac.{hmac_sha1, hmac_sha256, hmac_sha256_verify, hmac_sha512, hmac_sha512_verify}
+import std.hex.{hex_decode, hex_encode}
+
+/// Compare a result with the expected hex; print ok or FAIL, return 1 on FAIL.
+func expect_hex(List[int32] got, str want, str name) -> int32 {
+    str g = hex_encode(got)
+    if (g == want) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}: got {g}")
+    return 1
+}
+
+/// As expect_hex, for a vector that gives only the leading bytes of the output.
+func expect_prefix(List[int32] got, str want, str name) -> int32 {
+    str g = hex_encode(got)
+    if (g.starts_with(want)) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}: got {g}")
+    return 1
+}
+
+/// Print ok or FAIL for a condition; 1 on FAIL.
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}")
+    return 1
+}
+
+/// The checks of ct_eq, ct_eq_str and the verify functions.
+func ct_checks() -> int32 {
+    int32 fails = 0
+    fails += expect(ct_eq(hex_decode("00ff10"), hex_decode("00ff10")), "ct_eq: equal buffers")
+    fails += expect(!ct_eq(hex_decode("00ff10"), hex_decode("00ff11")), "ct_eq: last byte differs")
+    fails += expect(!ct_eq(hex_decode("01ff10"), hex_decode("00ff10")), "ct_eq: first byte differs")
+    fails += expect(!ct_eq(hex_decode("00ff10"), hex_decode("00ff")), "ct_eq: lengths differ")
+    fails += expect(ct_eq(hex_decode(""), hex_decode("")), "ct_eq: two empty buffers")
+    fails += expect(ct_eq_str("123456", "123456"), "ct_eq_str: equal")
+    fails += expect(!ct_eq_str("123456", "123457"), "ct_eq_str: differ")
+    fails += expect(!ct_eq_str("12345", "123456"), "ct_eq_str: lengths differ")
+    List[int32] key = hex_decode("4a656665")
+    List[int32] msg = hex_decode("7768617420646f2079612077616e7420666f72206e6f7468696e673f")
+    fails += expect(hmac_sha256_verify(key, msg, hex_decode("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")), "hmac_sha256_verify: the right tag")
+    fails += expect(!hmac_sha256_verify(key, msg, hex_decode("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3844")), "hmac_sha256_verify: one bit off")
+    fails += expect(!hmac_sha256_verify(key, msg, hex_decode("5bdcc146bf60754e6a042426089575c7")), "hmac_sha256_verify: a truncated tag")
+    fails += expect(hmac_sha512_verify(key, msg, hex_decode("164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")), "hmac_sha512_verify: the right tag")
+    fails += expect(!hmac_sha512_verify(key, msg, hex_decode("064b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")), "hmac_sha512_verify: first byte off")
+    return fails
+}
+
+/// Run every check; exit non-zero on any failure.
+func main() -> void {
+    int32 fails = 0
+    println("std.crypto hmac tests:")
+    fails += expect_hex(hmac_sha256(hex_decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"), hex_decode("4869205468657265")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", "HMAC-SHA-256 RFC 4231 test case 1")
+    fails += expect_hex(hmac_sha512(hex_decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"), hex_decode("4869205468657265")), "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854", "HMAC-SHA-512 RFC 4231 test case 1")
+    fails += expect_hex(hmac_sha256(hex_decode("4a656665"), hex_decode("7768617420646f2079612077616e7420666f72206e6f7468696e673f")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "HMAC-SHA-256 RFC 4231 test case 2")
+    fails += expect_hex(hmac_sha512(hex_decode("4a656665"), hex_decode("7768617420646f2079612077616e7420666f72206e6f7468696e673f")), "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737", "HMAC-SHA-512 RFC 4231 test case 2")
+    fails += expect_hex(hmac_sha256(hex_decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), hex_decode("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")), "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe", "HMAC-SHA-256 RFC 4231 test case 3")
+    fails += expect_hex(hmac_sha512(hex_decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), hex_decode("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")), "fa73b0089d56a284efb0f0756c890be9b1b5dbdd8ee81a3655f83e33b2279d39bf3e848279a722c806b485a47e67c807b946a337bee8942674278859e13292fb", "HMAC-SHA-512 RFC 4231 test case 3")
+    fails += expect_hex(hmac_sha256(hex_decode("0102030405060708090a0b0c0d0e0f10111213141516171819"), hex_decode("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd")), "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b", "HMAC-SHA-256 RFC 4231 test case 4")
+    fails += expect_hex(hmac_sha512(hex_decode("0102030405060708090a0b0c0d0e0f10111213141516171819"), hex_decode("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd")), "b0ba465637458c6990e5a8c5f61d4af7e576d97ff94b872de76f8050361ee3dba91ca5c11aa25eb4d679275cc5788063a5f19741120c4f2de2adebeb10a298dd", "HMAC-SHA-512 RFC 4231 test case 4")
+    fails += expect_prefix(hmac_sha256(hex_decode("0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"), hex_decode("546573742057697468205472756e636174696f6e")), "a3b6167473100ee06e0c796c2955552b", "HMAC-SHA-256 RFC 4231 test case 5")
+    fails += expect_prefix(hmac_sha512(hex_decode("0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"), hex_decode("546573742057697468205472756e636174696f6e")), "415fad6271580a531d4179bc891d87a6", "HMAC-SHA-512 RFC 4231 test case 5")
+    fails += expect_hex(hmac_sha256(hex_decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), hex_decode("54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374")), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54", "HMAC-SHA-256 RFC 4231 test case 6")
+    fails += expect_hex(hmac_sha512(hex_decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), hex_decode("54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374")), "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598", "HMAC-SHA-512 RFC 4231 test case 6")
+    fails += expect_hex(hmac_sha256(hex_decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), hex_decode("5468697320697320612074657374207573696e672061206c6172676572207468616e20626c6f636b2d73697a65206b657920616e642061206c6172676572207468616e20626c6f636b2d73697a6520646174612e20546865206b6579206e6565647320746f20626520686173686564206265666f7265206265696e6720757365642062792074686520484d414320616c676f726974686d2e")), "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2", "HMAC-SHA-256 RFC 4231 test case 7")
+    fails += expect_hex(hmac_sha512(hex_decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), hex_decode("5468697320697320612074657374207573696e672061206c6172676572207468616e20626c6f636b2d73697a65206b657920616e642061206c6172676572207468616e20626c6f636b2d73697a6520646174612e20546865206b6579206e6565647320746f20626520686173686564206265666f7265206265696e6720757365642062792074686520484d414320616c676f726974686d2e")), "e37b6a775dc87dbaa4dfa9f96e5e3ffddebd71f8867289865df5a32d20cdc944b6022cac3c4982b10d5eeb55c3e4de15134676fb6de0446065c97440fa8c6a58", "HMAC-SHA-512 RFC 4231 test case 7")
+    fails += expect_hex(hmac_sha1(hex_decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"), hex_decode("4869205468657265")), "b617318655057264e28bc0b6fb378c8ef146be00", "HMAC-SHA-1 RFC 2202 test case 1")
+    fails += expect_hex(hmac_sha1(hex_decode("4a656665"), hex_decode("7768617420646f2079612077616e7420666f72206e6f7468696e673f")), "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79", "HMAC-SHA-1 RFC 2202 test case 2")
+    fails += expect_hex(hmac_sha1(hex_decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), hex_decode("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")), "125d7342b9ac11cd91a39af48aa17b4f63f175d3", "HMAC-SHA-1 RFC 2202 test case 3")
+    fails += expect_hex(hmac_sha1(hex_decode("0102030405060708090a0b0c0d0e0f10111213141516171819"), hex_decode("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd")), "4c9007f4026250c6bc8414f9bf50c86c2d7235da", "HMAC-SHA-1 RFC 2202 test case 4")
+    fails += expect_hex(hmac_sha1(hex_decode("0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"), hex_decode("546573742057697468205472756e636174696f6e")), "4c1a03424b55e07fe7f27be1d58bb9324a9a5a04", "HMAC-SHA-1 RFC 2202 test case 5")
+    fails += expect_hex(hmac_sha1(hex_decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), hex_decode("54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374")), "aa4ae5e15272d00e95705637ce8a3b55ed402112", "HMAC-SHA-1 RFC 2202 test case 6")
+    fails += expect_hex(hmac_sha1(hex_decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), hex_decode("54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b657920616e64204c6172676572205468616e204f6e6520426c6f636b2d53697a652044617461")), "e8e99d0f45237d786d6bbaa7965c7808bbff1a91", "HMAC-SHA-1 RFC 2202 test case 7")
+    fails += ct_checks()
+    if (fails > 0) {
+        fail("FAIL: {fails} check(s) failed")
+    }
+    println("PASS: all std.crypto hmac checks passed")
+}

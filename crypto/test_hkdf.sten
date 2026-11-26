@@ -1,0 +1,61 @@
+/// Tests for std.crypto.hkdf: RFC 5869's SHA-256 test cases (appendix A.1
+/// to A.3), each checking the extracted PRK and the expanded OKM, then the
+/// limits that throw.
+module std.crypto.hkdf_tests
+
+import std.crypto.hkdf.{hkdf_sha256, hkdf_sha256_expand, hkdf_sha256_extract}
+import std.hex.{hex_decode, hex_encode}
+
+/// Compare a result with the expected hex; print ok or FAIL, return 1 on FAIL.
+func expect_hex(List[int32] got, str want, str name) -> int32 {
+    str g = hex_encode(got)
+    if (g == want) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}: got {g}")
+    return 1
+}
+
+/// One RFC 5869 case: the PRK from extract, the OKM from expand, and the OKM
+/// from the one-call form.
+func check(str ikm, str salt, str info, int64 l, str prk, str okm, str name) -> int32 {
+    int32 fails = 0
+    List[int32] p = hkdf_sha256_extract(hex_decode(salt), hex_decode(ikm))
+    fails += expect_hex(p, prk, name + ": PRK")
+    fails += expect_hex(hkdf_sha256_expand(p, hex_decode(info), l), okm, name + ": OKM")
+    fails += expect_hex(hkdf_sha256(hex_decode(salt), hex_decode(ikm), hex_decode(info), l), okm, name + ": hkdf_sha256")
+    return fails
+}
+
+/// 1 (and a FAIL line) unless expanding to `length` bytes throws.
+func expect_throw(int64 length, str name) -> int32 {
+    List[int32] prk = hex_decode("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")
+    // The arguments are named locals: a temporary passed straight to a call
+    // that throws is not freed on the unwind (a compiler leak, reported).
+    List[int32] info = hex_decode("")
+    try {
+        List[int32] out = hkdf_sha256_expand(prk, info, length)
+        println("  FAIL {name}: no throw, {out.len()} bytes")
+        return 1
+    } catch (Error e) {
+        println("  ok   {name}")
+    }
+    return 0
+}
+
+/// Run every check; exit non-zero on any failure.
+func main() -> void {
+    int32 fails = 0
+    println("std.crypto hkdf tests:")
+    fails += check("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "000102030405060708090a0b0c", "f0f1f2f3f4f5f6f7f8f9", 42, "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5", "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865", "RFC 5869 A.1 (basic)")
+    fails += check("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f", "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf", "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", 82, "06a6b88c5853361a06104c9ceb35b45cef760014904671014a193f40c15fc244", "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87", "RFC 5869 A.2 (long inputs and output)")
+    fails += check("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "", "", 42, "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04", "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8", "RFC 5869 A.3 (empty salt and info)")
+    fails += expect_hex(hkdf_sha256_expand(hex_decode("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"), hex_decode(""), 0), "", "expand to 0 bytes")
+    fails += expect_throw(8161, "expand past 255 blocks throws")
+    fails += expect_throw(0 - 1, "a negative length throws")
+    if (fails > 0) {
+        fail("FAIL: {fails} check(s) failed")
+    }
+    println("PASS: all std.crypto hkdf checks passed")
+}
