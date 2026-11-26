@@ -1,0 +1,76 @@
+/// Tests for std.crypto.x25519: RFC 7748 §5.2 (the two X25519 vectors, and
+/// the iterated test after 1 and 1,000 iterations; the 1,000,000-iteration
+/// value is left out, as it would take hours here) and §6.1 (the Alice and
+/// Bob key exchange), then a non-canonical u, a small-order point, and the
+/// lengths that throw.
+module std.crypto.x25519_tests
+
+import std.crypto.x25519.{x25519, x25519_base, x25519_shared}
+import std.hex.{hex_decode, hex_encode}
+
+/// Compare a result with the expected hex; print ok or FAIL, return 1 on FAIL.
+func expect_hex(List[int32] got, str want, str name) -> int32 {
+    str g = hex_encode(got)
+    if (g == want) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}: got {g}")
+    return 1
+}
+
+/// The iterated test of RFC 7748 §5.2: k = u = 9, then `n` times
+/// (k, u) = (X25519(k, u), k).
+func iterate(int32 n) -> List[int32] {
+    List[int32] k = hex_decode("0900000000000000000000000000000000000000000000000000000000000000")
+    List[int32] u = k.clone()
+    int32 i = 0
+    while (i < n) {
+        List[int32] next = x25519(k, u)
+        u = k
+        k = next
+        i = i + 1
+    }
+    return k
+}
+
+/// 1 (and a FAIL line) unless x25519_shared(priv, peer) throws.
+func expect_shared_throw(str priv, str peer, str name) -> int32 {
+    // The arguments are named locals: a temporary passed straight to a call
+    // that throws is not freed on the unwind (a compiler leak, reported).
+    List[int32] k = hex_decode(priv)
+    List[int32] u = hex_decode(peer)
+    try {
+        List[int32] out = x25519_shared(k, u)
+        println("  FAIL {name}: no throw, {hex_encode(out)}")
+        return 1
+    } catch (Error e) {
+        println("  ok   {name}")
+    }
+    return 0
+}
+
+/// Run every check; exit non-zero on any failure.
+func main() -> void {
+    int32 fails = 0
+    println("std.crypto x25519 tests:")
+    fails += expect_hex(x25519(hex_decode("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"), hex_decode("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")), "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552", "RFC 7748 §5.2: X25519 vector 1")
+    fails += expect_hex(x25519(hex_decode("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d"), hex_decode("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493")), "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957", "RFC 7748 §5.2: X25519 vector 2 (u's top bit set: ignored)")
+    fails += expect_hex(iterate(1), "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079", "RFC 7748 §5.2: after one iteration")
+    fails += expect_hex(iterate(1000), "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51", "RFC 7748 §5.2: after 1,000 iterations")
+    fails += expect_hex(x25519_base(hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")), "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", "RFC 7748 §6.1: Alice's public key")
+    fails += expect_hex(x25519_base(hex_decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")), "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", "RFC 7748 §6.1: Bob's public key")
+    fails += expect_hex(x25519_shared(hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"), hex_decode("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")), "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", "RFC 7748 §6.1: the shared secret, Alice's side")
+    fails += expect_hex(x25519_shared(hex_decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"), hex_decode("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")), "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", "RFC 7748 §6.1: the shared secret, Bob's side")
+    // u = p + 9 is not canonical; it must act as 9 (RFC 7748 §5).
+    fails += expect_hex(x25519(hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"), hex_decode("f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")), "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", "a non-canonical u (p + 9) acts as its residue")
+    fails += expect_hex(x25519(hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"), hex_decode("0000000000000000000000000000000000000000000000000000000000000000")), "0000000000000000000000000000000000000000000000000000000000000000", "x25519 of u = 0 is all zeros")
+    fails += expect_shared_throw("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", "0000000000000000000000000000000000000000000000000000000000000000", "x25519_shared refuses u = 0 (small order)")
+    fails += expect_shared_throw("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800", "x25519_shared refuses a point of order 8")
+    fails += expect_shared_throw("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c", "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", "a 31-byte private key throws")
+    fails += expect_shared_throw("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f00", "a 33-byte public key throws")
+    if (fails > 0) {
+        fail("FAIL: {fails} check(s) failed")
+    }
+    println("PASS: all std.crypto x25519 checks passed")
+}

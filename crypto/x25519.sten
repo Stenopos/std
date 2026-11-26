@@ -1,0 +1,294 @@
+/// Stenopos standard library — X25519 Diffie-Hellman (RFC 7748).
+/// Pure Stenopos, no FFI. Byte buffers are List[int32] values 0..255.
+///
+///   List[int32] my_pub = x25519_base(my_priv)            // send this
+///   List[int32] k = x25519_shared(my_priv, their_pub)     // then hash it (HKDF)
+///
+/// A private key is 32 random bytes; it is clamped here, so any 32 bytes do.
+/// Feed the shared secret, with both public keys, through a KDF such as
+/// std.crypto.hkdf before using it as a key.
+///
+/// The structure follows TweetNaCl's crypto_scalarmult: a field element is 16
+/// limbs of 16 bits (each in an int64) and the scalar multiplication is the
+/// Montgomery ladder with a masked conditional swap, so the sequence of
+/// operations and memory accesses is the same for every key. std.crypto's
+/// ed25519 uses the same representation over List[int64] for verification,
+/// which handles only public data; here the limbs live in a fixed-size array
+/// inside a struct, which is much faster and keeps every step free of
+/// branches on secret data (the final reduction included).
+module std.crypto.x25519
+
+/// An element of GF(2^255 - 19): 16 signed limbs, limb i weighing 2^(16i).
+struct Fe {
+    int64[16] v
+}
+
+/// The field element 0.
+func fe_zero() -> Fe {
+    return Fe { v: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+/// The field element 1.
+func fe_one() -> Fe {
+    Fe o = fe_zero()
+    o.v[0] = 1
+    return o
+}
+
+/// Propagate carries so every limb is back in 0..2^16; the carry out of the
+/// top limb wraps to limb 0 times 38 (2^256 = 38 mod p).
+func fe_carry(Fe a) -> Fe {
+    Fe o = a
+    int64 i = 0
+    while (i < 16) {
+        int64 v = o.v[i] + 65536
+        int64 c = v >> 16
+        if (i < 15) {
+            o.v[i + 1] = o.v[i + 1] + c - 1
+        } else {
+            o.v[0] = o.v[0] + 38 * (c - 1)
+        }
+        o.v[i] = v - (c << 16)
+        i = i + 1
+    }
+    return o
+}
+
+/// a + b, limb by limb (no carry: the next multiplication absorbs it).
+func fe_add(Fe a, Fe b) -> Fe {
+    Fe o = a
+    int64 i = 0
+    while (i < 16) {
+        o.v[i] = a.v[i] + b.v[i]
+        i = i + 1
+    }
+    return o
+}
+
+/// a - b, limb by limb.
+func fe_sub(Fe a, Fe b) -> Fe {
+    Fe o = a
+    int64 i = 0
+    while (i < 16) {
+        o.v[i] = a.v[i] - b.v[i]
+        i = i + 1
+    }
+    return o
+}
+
+/// The 31-limb product `t` folded to 16 limbs (2^256 = 38 mod p) and
+/// carried twice.
+func fe_reduce(int64[] t) -> Fe {
+    Fe o = fe_zero()
+    int32 i = 0
+    while (i < 15) {
+        o.v[i] = t[i] + 38 * t[i + 16]
+        i = i + 1
+    }
+    o.v[15] = t[15]
+    return fe_carry(fe_carry(o))
+}
+
+/// a * b mod p, carried.
+func fe_mul(Fe a, Fe b) -> Fe {
+    int64[31] t = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    int64 i = 0
+    while (i < 16) {
+        int64 ai = a.v[i]
+        int64 j = 0
+        while (j < 16) {
+            t[i + j] = t[i + j] + ai * b.v[j]
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return fe_reduce(t[0..<31])
+}
+
+/// a^2 mod p, carried: each cross product a_i a_j (i < j) is computed once
+/// and doubled.
+func fe_sq(Fe a) -> Fe {
+    int64[31] t = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    int64 i = 0
+    while (i < 16) {
+        int64 ai = a.v[i]
+        t[i + i] = t[i + i] + ai * ai
+        int64 a2 = ai + ai
+        int64 j = i + 1
+        while (j < 16) {
+            t[i + j] = t[i + j] + a2 * a.v[j]
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return fe_reduce(t[0..<31])
+}
+
+/// 1/a = a^(p-2) mod p (0 for 0). The exponent is public, so the square
+/// and multiply sequence is the same for every input.
+func fe_invert(Fe a) -> Fe {
+    Fe c = a
+    int32 k = 253
+    while (k >= 0) {
+        c = fe_sq(c)
+        if (k != 2 && k != 4) {
+            c = fe_mul(c, a)
+        }
+        k = k - 1
+    }
+    return c
+}
+
+/// `b` when `bit` is 1, `a` when it is 0, chosen with a mask instead of a
+/// branch.
+func fe_select(Fe a, Fe b, int64 bit) -> Fe {
+    int64 mask = 0 - bit
+    Fe o = a
+    int64 i = 0
+    while (i < 16) {
+        o.v[i] = a.v[i] ^ (mask & (a.v[i] ^ b.v[i]))
+        i = i + 1
+    }
+    return o
+}
+
+/// The field element a 32-byte little-endian string encodes, with the top
+/// bit ignored (RFC 7748 §5). Values from p to 2^255 - 1 are accepted and
+/// act as their residues, as the RFC requires.
+func fe_unpack(List[int32] b) -> Fe {
+    Fe o = fe_zero()
+    int64 i = 0
+    while (i < 16) {
+        o.v[i] = cast[int64](b.get(2 * i) & 255) + (cast[int64](b.get(2 * i + 1) & 255) << 8)
+        i = i + 1
+    }
+    o.v[15] = o.v[15] & 32767
+    return o
+}
+
+/// The canonical 32-byte little-endian encoding of `n`, fully reduced mod p.
+/// The subtraction of p is kept or dropped with a mask, not a branch.
+func fe_pack(Fe n) -> List[int32] {
+    Fe t = fe_carry(fe_carry(fe_carry(n)))
+    int32 pass = 0
+    while (pass < 2) {
+        Fe m = fe_zero()
+        m.v[0] = t.v[0] - 65517                         // 0xffed
+        int64 i = 1
+        while (i < 15) {
+            m.v[i] = t.v[i] - 65535 - ((m.v[i - 1] >> 16) & 1)
+            m.v[i - 1] = m.v[i - 1] & 65535
+            i = i + 1
+        }
+        m.v[15] = t.v[15] - 32767 - ((m.v[14] >> 16) & 1)
+        int64 borrow = (m.v[15] >> 16) & 1
+        m.v[14] = m.v[14] & 65535
+        t = fe_select(t, m, 1 - borrow)
+        pass = pass + 1
+    }
+    List[int32] out = list_new()
+    int64 i = 0
+    while (i < 16) {
+        out.push(cast[int32](t.v[i] & 255))
+        out.push(cast[int32](t.v[i] >> 8))
+        i = i + 1
+    }
+    return out
+}
+
+/// The scalar multiplication X25519(k, u) of RFC 7748 §5 on 32-byte inputs
+/// (lengths already checked).
+func scalarmult(List[int32] k, List[int32] u) -> List[int32] {
+    // Clamp: clear the low three bits and the top bit, set bit 254.
+    @sensitive List[int32] z = list_new()
+    for (b in k) {
+        z.push(b & 255)
+    }
+    z.set(0, z.get(0) & 248)
+    z.set(31, (z.get(31) & 127) | 64)
+    Fe x = fe_unpack(u)
+    Fe a = fe_one()
+    Fe b = x
+    Fe c = fe_zero()
+    Fe d = fe_one()
+    Fe a24 = fe_zero()                                  // (486662 - 2) / 4 = 121665
+    a24.v[0] = 0xdb41
+    a24.v[1] = 1
+    int32 i = 254
+    while (i >= 0) {
+        int64 bit = cast[int64]((z.get(cast[int64](i >> 3)) >> (i & 7)) & 1)
+        Fe a1 = fe_select(a, b, bit)
+        Fe b1 = fe_select(b, a, bit)
+        Fe c1 = fe_select(c, d, bit)
+        Fe d1 = fe_select(d, c, bit)
+        Fe e = fe_add(a1, c1)
+        a1 = fe_sub(a1, c1)
+        c1 = fe_add(b1, d1)
+        b1 = fe_sub(b1, d1)
+        d1 = fe_sq(e)
+        Fe f = fe_sq(a1)
+        a1 = fe_mul(c1, a1)
+        c1 = fe_mul(b1, e)
+        e = fe_add(a1, c1)
+        a1 = fe_sub(a1, c1)
+        b1 = fe_sq(a1)
+        c1 = fe_sub(d1, f)
+        a1 = fe_mul(c1, a24)
+        a1 = fe_add(a1, d1)
+        c1 = fe_mul(c1, a1)
+        a1 = fe_mul(d1, f)
+        d1 = fe_mul(b1, x)
+        b1 = fe_sq(e)
+        a = fe_select(a1, b1, bit)
+        b = fe_select(b1, a1, bit)
+        c = fe_select(c1, d1, bit)
+        d = fe_select(d1, c1, bit)
+        i = i - 1
+    }
+    return fe_pack(fe_mul(a, fe_invert(c)))
+}
+
+/// X25519(k, u) (RFC 7748 §5): the u-coordinate of the point `u` multiplied
+/// by the clamped scalar `k`, both 32 bytes, little-endian. The building
+/// block of `x25519_base` and `x25519_shared`; it does not refuse a result
+/// of all zeros. Throws unless both inputs are 32 bytes.
+pub func x25519(List[int32] k, List[int32] u) -> List[int32] {
+    if (k.len() != 32 || u.len() != 32) {
+        throw("x25519: the scalar and the u-coordinate must be 32 bytes")
+    }
+    return scalarmult(k, u)
+}
+
+/// The public key (32 bytes) of the private key `priv` (32 random bytes):
+/// X25519(priv, 9). Throws unless `priv` is 32 bytes.
+pub func x25519_base(List[int32] priv) -> List[int32] {
+    if (priv.len() != 32) {
+        throw("x25519_base: the private key must be 32 bytes")
+    }
+    List[int32] nine = list_new()
+    nine.push(9)
+    while (nine.len() < 32) {
+        nine.push(0)
+    }
+    return scalarmult(priv, nine)
+}
+
+/// The shared secret (32 bytes) of the private key `priv` and the peer's
+/// public key `peer`: X25519(priv, peer). Throws unless both are 32 bytes,
+/// and when the result is all zeros, which happens only when `peer` is a
+/// point of small order, chosen so that the secret does not depend on
+/// `priv` (RFC 7748 §6.1). The zero test looks at every byte.
+pub func x25519_shared(List[int32] priv, List[int32] peer) -> List[int32] {
+    if (priv.len() != 32 || peer.len() != 32) {
+        throw("x25519_shared: keys must be 32 bytes")
+    }
+    @sensitive List[int32] s = scalarmult(priv, peer)
+    secret[int32] acc = secret(0)
+    for (b in s) {
+        acc = acc | b
+    }
+    if (declassify(acc) == 0) {
+        throw("x25519_shared: the peer's public key is a point of small order")
+    }
+    return s
+}
