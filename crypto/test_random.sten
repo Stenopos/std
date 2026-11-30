@@ -1,0 +1,139 @@
+/// Tests for std.crypto.random. Randomness can't be checked against vectors,
+/// so these check what must always hold (lengths, ranges, the errors) and
+/// sanity bounds so wide that a correct source fails them with probability
+/// far below 2^-100: two 32-byte draws differ, every face of a die shows up
+/// in 6000 rolls and none more than 1500 times, and the top bits of 64 KiB
+/// are set between 45% and 55% of the time.
+module std.crypto.random_tests
+
+import std.crypto.random.{random_below, random_bytes}
+import std.hex.{hex_encode}
+
+/// Print ok or FAIL for a condition; 1 on FAIL.
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}")
+    return 1
+}
+
+/// True when every element of `b` is a byte (0..255).
+func all_bytes(List[int32] b) -> bool {
+    for (v in b) {
+        if (v < 0 || v > 255) {
+            return false
+        }
+    }
+    return true
+}
+
+/// 1 (and a FAIL line) unless random_bytes(n) throws.
+func expect_bytes_throw(int32 n, str name) -> int32 {
+    try {
+        List[int32] out = random_bytes(n)
+        println("  FAIL {name}: no throw, {out.len()} bytes")
+        return 1
+    } catch (Error e) {
+        println("  ok   {name}")
+    }
+    return 0
+}
+
+/// 1 (and a FAIL line) unless random_below(bound) throws.
+func expect_below_throw(int64 bound, str name) -> int32 {
+    try {
+        int64 v = random_below(bound)
+        println("  FAIL {name}: no throw, {v}")
+        return 1
+    } catch (Error e) {
+        println("  ok   {name}")
+    }
+    return 0
+}
+
+/// 6000 rolls of random_below(6): all in range, every face between 500 and
+/// 1500 times (the mean is 1000, the standard deviation 29).
+func die_checks() -> int32 {
+    int32 fails = 0
+    List[int64] counts = list_new()
+    while (counts.len() < 6) {
+        counts.push(0)
+    }
+    bool in_range = true
+    int32 i = 0
+    while (i < 6000) {
+        int64 v = random_below(6)
+        if (v < 0 || v >= 6) {
+            in_range = false
+        } else {
+            counts.set(v, counts.get(v) + 1)
+        }
+        i = i + 1
+    }
+    fails += expect(in_range, "random_below(6): 6000 draws all in 0..5")
+    bool even = true
+    for (c in counts) {
+        if (c < 500 || c > 1500) {
+            even = false
+        }
+    }
+    fails += expect(even, "random_below(6): every face 500..1500 times in 6000")
+    return fails
+}
+
+/// Range checks at the edges: bound 1, a bound just above 2^62 (where about
+/// half the draws are rejected), and the largest int64.
+func range_checks() -> int32 {
+    int32 fails = 0
+    bool ok1 = true
+    bool ok2 = true
+    bool ok3 = true
+    int32 i = 0
+    while (i < 200) {
+        if (random_below(1) != 0) {
+            ok1 = false
+        }
+        int64 v = random_below(4611686018427387905)
+        if (v < 0 || v >= 4611686018427387905) {
+            ok2 = false
+        }
+        int64 w = random_below(9223372036854775807)
+        if (w < 0) {
+            ok3 = false
+        }
+        i = i + 1
+    }
+    fails += expect(ok1, "random_below(1) is always 0")
+    fails += expect(ok2, "random_below(2^62 + 1) stays in range")
+    fails += expect(ok3, "random_below(int64 max) is never negative")
+    return fails
+}
+
+/// Run every check; exit non-zero on any failure.
+func main() -> void {
+    int32 fails = 0
+    println("std.crypto random tests:")
+    fails += expect(random_bytes(0).len() == 0, "random_bytes(0) is empty")
+    fails += expect(random_bytes(1).len() == 1, "random_bytes(1) is 1 byte")
+    fails += expect(random_bytes(32).len() == 32, "random_bytes(32) is 32 bytes")
+    List[int32] big = random_bytes(65536)
+    fails += expect(big.len() == 65536, "random_bytes(65536) is 65536 bytes")
+    fails += expect(all_bytes(big), "every element is a byte 0..255")
+    int64 high = 0
+    for (b in big) {
+        high = high + (b >> 7)
+    }
+    fails += expect(high > 29491 && high < 36045, "the top bit is set in 45%..55% of 65536 bytes")
+    fails += expect(hex_encode(random_bytes(32)) != hex_encode(random_bytes(32)), "two 32-byte draws differ")
+    fails += die_checks()
+    fails += range_checks()
+    fails += expect_bytes_throw(0 - 1, "random_bytes(-1) throws")
+    fails += expect_below_throw(0, "random_below(0) throws")
+    fails += expect_below_throw(0 - 5, "random_below(-5) throws")
+    if (fails > 0) {
+        fail("FAIL: {fails} check(s) failed")
+    }
+    println("PASS: all std.crypto random checks passed")
+}

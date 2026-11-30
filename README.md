@@ -24,6 +24,7 @@ written in Stenopos itself.
 | `toml` | A TOML 1.0 reader for configuration (Tagma.toml, the registry index): a flat table of paths | **Implemented + tested** |
 | `hash` | Non-cryptographic hashes: FNV-1a, djb2, CRC-32 | **Implemented + tested** |
 | `crypto.sha1`, `crypto.sha256`, `crypto.sha512` | SHA-1 (for HMAC-SHA1 in HOTP/TOTP only), SHA-256 and SHA-512 (FIPS 180-4) over byte buffers; `sha256_init`/`sha256_block`/`sha256_finish` for code that feeds blocks itself | **Implemented + tested** |
+| `crypto.random` | A cryptographically secure random source (the OS's getrandom/getentropy): `random_bytes(n)` and `random_below(bound)` (rejection sampling, no modulo bias); failures throw | **Implemented + tested** |
 | `crypto.ct` | Constant-time equality for secrets: `ct_eq` (byte buffers), `ct_eq_str` | **Implemented + tested** |
 | `crypto.hmac` | HMAC (RFC 2104): `hmac_sha1`, `hmac_sha256`, `hmac_sha512`, constant-time `hmac_sha256_verify`/`hmac_sha512_verify`; RFC 4231 and RFC 2202 vectors | **Implemented + tested** |
 | `crypto.hkdf` | HKDF-SHA256 (RFC 5869): `hkdf_sha256_extract`, `hkdf_sha256_expand`, `hkdf_sha256` | **Implemented + tested** |
@@ -34,7 +35,7 @@ written in Stenopos itself.
 | `crypto.chacha20poly1305` | ChaCha20, Poly1305 and the AEAD (RFC 8439): `chacha20poly1305_seal`/`_open` (the tag is checked in constant time before anything is decrypted; a forgery throws) | **Implemented + tested** |
 | `crypto.ed25519` | Ed25519 signature verification (RFC 8032; rejects non-canonical S) | **Implemented + tested** |
 | `crypto.sshsig` | SSH signatures (`ssh-keygen -Y sign`) for ssh-ed25519 keys: namespace- and key-bound verification | **Implemented + tested** |
-| `random` | A seeded, deterministic pseudo-random number generator | **Implemented + tested** |
+| `random` | A seeded, deterministic pseudo-random number generator (not for secrets: see `crypto.random`) | **Implemented + tested** |
 | `logging` | Leveled logging (TRACE..FATAL) to the console or a file, with component tags | **Implemented + tested** |
 | `testing` | A tiny unit-test framework: expect / expect_eq_* / report | **Implemented + tested** |
 | `assert` | Runtime assertions built on `fail`: assert / assert_eq_* / unreachable | **Implemented + tested** |
@@ -75,6 +76,7 @@ stenopos run crypto/test_pbkdf2.sten
 stenopos run crypto/test_scrypt.sten
 stenopos run crypto/test_x25519.sten
 stenopos run crypto/test_chacha20poly1305.sten
+stenopos run crypto/test_random.sten
 stenopos run crypto/test_ed25519.sten
 ```
 

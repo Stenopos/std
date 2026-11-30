@@ -1,0 +1,63 @@
+/// Stenopos standard library — a cryptographically secure random source.
+/// Pure Stenopos, no FFI. A byte buffer is a List[int32] of values 0..255 (as in
+/// std.bytes).
+///
+///   List[int32] key = random_bytes(32)      // a ChaCha20-Poly1305 or X25519 key
+///   int64 die = random_below(6) + 1         // 1..6, every face equally likely
+///
+/// The bytes come from the operating system (getrandom(2) on Linux,
+/// getentropy(3) elsewhere), which is unpredictable to an attacker: use it
+/// for keys, nonces, salts, tokens and passwords. std.random is a seeded,
+/// predictable generator for simulations and tests, never for secrets.
+module std.crypto.random
+
+/// `n` bytes from the operating system's cryptographically secure random
+/// source. Throws when `n` is negative, and when the system cannot supply
+/// them ("random_bytes: the system's random source failed"): a failure is
+/// never covered by weaker bytes.
+pub func random_bytes(int32 n) -> List[int32] {
+    if (n < 0) {
+        throw("random_bytes: the number of bytes must not be negative")
+    }
+    str s = os_random_bytes(n)
+    if (s.len() != n) {
+        throw("random_bytes: the system's random source failed")
+    }
+    List[int32] out = list_new()
+    int64 i = 0
+    while (i < s.len()) {
+        out.push(s.byte_at(i))
+        i = i + 1
+    }
+    return out
+}
+
+/// A uniformly random integer in [0, bound), from random_bytes. Rejection
+/// sampling rather than a bare `%`: a 63-bit draw is kept only below the
+/// largest multiple of `bound` that fits, so no value is more likely than
+/// another (at most half the draws are rejected, and usually almost none).
+/// Throws when `bound` is not positive, and as random_bytes does.
+pub func random_below(int64 bound) -> int64 {
+    if (bound <= 0) {
+        throw("random_below: the bound must be positive")
+    }
+    // 2^63 mod bound, computed without 2^63 (which int64 cannot hold).
+    int64 excess = (9223372036854775807 % bound + 1) % bound
+    int64 limit = 9223372036854775807 - excess
+    while (true) {
+        str s = os_random_bytes(8)
+        if (s.len() != 8) {
+            throw("random_bytes: the system's random source failed")
+        }
+        int64 r = cast[int64](s.byte_at(0) & 127)
+        int64 i = 1
+        while (i < 8) {
+            r = (r << 8) | cast[int64](s.byte_at(i))
+            i = i + 1
+        }
+        if (r <= limit) {
+            return r % bound
+        }
+    }
+    return 0
+}
