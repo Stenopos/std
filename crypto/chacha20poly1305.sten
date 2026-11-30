@@ -351,7 +351,7 @@ func aead_tag(List[int32] key, List[int32] nonce, List[int32] aad, List[int32] c
     while (zeros.len() < 32) {
         zeros.push(0)
     }
-    List[int32] otk = chacha_xor(key, nonce, 0, zeros)
+    @sensitive List[int32] otk = chacha_xor(key, nonce, 0, zeros)
     List[int32] mac = list_new()
     for (b in aad) {
         mac.push(b & 255)

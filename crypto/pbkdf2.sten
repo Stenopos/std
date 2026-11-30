@@ -17,7 +17,7 @@ import std.crypto.sha256.{sha256, sha256_block, sha256_finish, sha256_init}
 /// The SHA-256 state after one block: the key padded to 64 bytes, each byte
 /// xored with `pad` (0x36 for HMAC's inner hash, 0x5c for the outer).
 func keyed_state(List[int32] k, int32 pad) -> List[uint32] {
-    List[int32] blk = list_new()
+    @sensitive List[int32] blk = list_new()
     for (b in k) {
         blk.push(b ^ pad)
     }
@@ -57,7 +57,7 @@ pub func pbkdf2_hmac_sha256(List[int32] password, List[int32] salt, int64 iterat
     if (dk_len < 0 || dk_len > 4294967295 * 32) {
         throw("pbkdf2_hmac_sha256: dk_len out of range")
     }
-    List[int32] k = list_new()
+    @sensitive List[int32] k = list_new()
     if (password.len() > 64) {
         k = sha256(password)
     } else {
@@ -69,7 +69,7 @@ pub func pbkdf2_hmac_sha256(List[int32] password, List[int32] salt, int64 iterat
     List[uint32] outer = keyed_state(k, 0x5c)
     // The block every iteration after the first hashes: 32 bytes of message,
     // 0x80, zeros, and the bit length of 64 + 32 bytes (768 = 0x300).
-    List[int32] blk = list_new()
+    @sensitive List[int32] blk = list_new()
     while (blk.len() < 64) {
         blk.push(0)
     }
@@ -88,8 +88,8 @@ pub func pbkdf2_hmac_sha256(List[int32] password, List[int32] salt, int64 iterat
         first.push(cast[int32]((index >> 8) & 255))
         first.push(cast[int32](index & 255))
         List[int32] ih = sha256_finish(inner.clone(), first, 64)
-        List[int32] u = sha256_finish(outer.clone(), ih, 64)
-        List[int32] t = u.clone()
+        @sensitive List[int32] u = sha256_finish(outer.clone(), ih, 64)
+        @sensitive List[int32] t = u.clone()
         int64 j = 0
         while (j < 32) {
             blk.set(j, u.get(j))

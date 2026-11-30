@@ -200,7 +200,7 @@ func fe_pack(Fe n) -> List[int32] {
 /// (lengths already checked).
 func scalarmult(List[int32] k, List[int32] u) -> List[int32] {
     // Clamp: clear the low three bits and the top bit, set bit 254.
-    List[int32] z = list_new()
+    @sensitive List[int32] z = list_new()
     for (b in k) {
         z.push(b & 255)
     }
@@ -282,7 +282,7 @@ pub func x25519_shared(List[int32] priv, List[int32] peer) -> List[int32] {
     if (priv.len() != 32 || peer.len() != 32) {
         throw("x25519_shared: keys must be 32 bytes")
     }
-    List[int32] s = scalarmult(priv, peer)
+    @sensitive List[int32] s = scalarmult(priv, peer)
     secret[int32] acc = secret(0)
     for (b in s) {
         acc = acc | b
