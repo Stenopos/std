@@ -170,7 +170,7 @@ func block_mix(List[uint32] b, int64 r) -> List[uint32] {
 func romix(List[uint32] b, int64 r, int64 n) -> List[uint32] {
     int64 nwords = 32 * r
     List[uint32] x = b.clone()
-    @sensitive List[uint32] v = list_new()
+    List[uint32] v = list_new()
     int64 i = 0
     while (i < n) {
         for (w in x) {
@@ -263,8 +263,8 @@ pub func scrypt(List[int32] password, List[int32] salt, int64 n, int64 r, int64 
         throw("scrypt: dk_len must not be negative")
     }
     int64 blen = 128 * r
-    @sensitive List[int32] b = pbkdf2_hmac_sha256(password, salt, 1, p * blen)
-    @sensitive List[int32] mixed = list_new()
+    List[int32] b = pbkdf2_hmac_sha256(password, salt, 1, p * blen)
+    List[int32] mixed = list_new()
     int64 i = 0
     while (i < p) {
         List[int32] chunk = list_new()

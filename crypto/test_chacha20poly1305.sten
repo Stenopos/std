@@ -80,6 +80,8 @@ func forgeries() -> int32 {
     fails += expect_refused(key, nonce, aad, hex_decode("00112233445566778899aabbccddee"), "15 bytes (shorter than a tag) are refused")
     List[int32] empty = chacha20poly1305_seal(key, nonce, hex_decode(""), hex_decode(""))
     fails += expect_hex(empty, "a0784d7a4716f3feb4f64e7f4b39bf04", "an empty message seals to a tag alone")
+    str shown = "{hex_encode(chacha20poly1305_seal(key, nonce, hex_decode(""), hex_decode("")))}"
+    fails += expect_hex(empty.clone(), shown, "a sealed message can be formatted into a string")
     fails += expect_open(key, nonce, hex_decode(""), empty, "", "an empty message opens to nothing")
     return fails
 }

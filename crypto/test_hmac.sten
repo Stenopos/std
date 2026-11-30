@@ -58,6 +58,10 @@ func ct_checks() -> int32 {
     fails += expect(!hmac_sha256_verify(key, msg, hex_decode("5bdcc146bf60754e6a042426089575c7")), "hmac_sha256_verify: a truncated tag")
     fails += expect(hmac_sha512_verify(key, msg, hex_decode("164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")), "hmac_sha512_verify: the right tag")
     fails += expect(!hmac_sha512_verify(key, msg, hex_decode("064b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")), "hmac_sha512_verify: first byte off")
+    // A MAC is public: it can be shown (a function after one holding a
+    // @sensitive local was once taken as sensitive itself).
+    str shown = "{hex_encode(hmac_sha1(key, msg))}"
+    fails += expect(shown == "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79", "an HMAC can be formatted into a string")
     return fails
 }
 

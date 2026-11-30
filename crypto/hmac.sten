@@ -31,7 +31,7 @@ func digest(int32 alg, List[int32] m) -> List[int32] {
 /// HMAC of `msg` under `key` with the hash `alg` names (see `digest`),
 /// whose block is `block` bytes.
 func hmac(int32 alg, int64 block, List[int32] key, List[int32] msg) -> List[int32] {
-    @sensitive List[int32] k = list_new()
+    List[int32] k = list_new()
     if (key.len() > block) {
         k = digest(alg, key)
     } else {
@@ -42,7 +42,7 @@ func hmac(int32 alg, int64 block, List[int32] key, List[int32] msg) -> List[int3
     while (k.len() < block) {
         k.push(0)
     }
-    @sensitive List[int32] inner = list_new()
+    List[int32] inner = list_new()
     for (b in k) {
         inner.push(b ^ 0x36)
     }
@@ -50,7 +50,7 @@ func hmac(int32 alg, int64 block, List[int32] key, List[int32] msg) -> List[int3
         inner.push(b & 255)
     }
     List[int32] ih = digest(alg, inner)
-    @sensitive List[int32] outer = list_new()
+    List[int32] outer = list_new()
     for (b in k) {
         outer.push(b ^ 0x5c)
     }

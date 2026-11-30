@@ -69,6 +69,8 @@ func main() -> void {
     fails += expect_shared_throw("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800", "x25519_shared refuses a point of order 8")
     fails += expect_shared_throw("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c", "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", "a 31-byte private key throws")
     fails += expect_shared_throw("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f00", "a 33-byte public key throws")
+    str shown = "{hex_encode(x25519_base(hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")))}"
+    fails += expect_hex(hex_decode(shown), "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", "a public key can be formatted into a string")
     if (fails > 0) {
         fail("FAIL: {fails} check(s) failed")
     }
