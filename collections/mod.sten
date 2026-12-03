@@ -1,9 +1,10 @@
 /// Stenopos standard library — collections module
 /// Helpers over the built-in List[T] and HashMap[str, V].
 ///
-/// The language has no lambdas yet, so map/filter/fold are deferred; these are
-/// the concrete-typed helpers everyday code reaches for. Names carry a type
-/// suffix (sum_i32, ...) because functions cannot be overloaded yet.
+/// Number-typed helpers: summing and min/max need a numeric type, so these
+/// carry a type suffix (sum_i32, ...) until a numeric trait exists. Anything
+/// that works for every element type is generic in `std.list` (`fill`,
+/// `concat`, `reverse`, ...) and `std.sort`.
 module std.collections
 
 // ---------------------------------------------------------------------------
@@ -18,17 +19,6 @@ pub func range(int32 lo, int32 hi) -> List[int32] {
     int32 i = lo
     while (i < hi) {
         out.push(i)
-        i += 1
-    }
-    return out
-}
-
-/// A list holding `value` repeated `n` times. n <= 0 yields [].
-pub func repeat_i32(int32 value, int32 n) -> List[int32] {
-    List[int32] out = list_new()
-    int32 i = 0
-    while (i < n) {
-        out.push(value)
         i += 1
     }
     return out

@@ -5,7 +5,7 @@
 /// the intentionally-failing cases are expected noise).
 module std.testing.tests
 
-import std.testing.{expect, expect_eq_int, expect_eq_str, expect_true, expect_false, report}
+import std.testing.{expect, expect_eq, expect_true, expect_false, report}
 
 /// TODO: what `main` does.
 func main() -> int32 {
@@ -15,13 +15,13 @@ func main() -> int32 {
     fails += expect(expect(true, "  (inner: should pass)") == 0, "expect true -> 0")
     fails += expect(expect(false, "  (inner: should fail)") == 1, "expect false -> 1")
 
-    // expect_eq_int.
-    fails += expect(expect_eq_int(6, 6, "  (inner: 6==6)") == 0, "eq_int match -> 0")
-    fails += expect(expect_eq_int(6, 7, "  (inner: 6!=7)") == 1, "eq_int mismatch -> 1")
+    // expect_eq.
+    fails += expect(expect_eq(6, 6, "  (inner: 6==6)") == 0, "eq_int match -> 0")
+    fails += expect(expect_eq(6, 7, "  (inner: 6!=7)") == 1, "eq_int mismatch -> 1")
 
-    // expect_eq_str.
-    fails += expect(expect_eq_str("ok", "ok", "  (inner: ok==ok)") == 0, "eq_str match -> 0")
-    fails += expect(expect_eq_str("a", "b", "  (inner: a!=b)") == 1, "eq_str mismatch -> 1")
+    // expect_eq.
+    fails += expect(expect_eq("ok", "ok", "  (inner: ok==ok)") == 0, "eq_str match -> 0")
+    fails += expect(expect_eq("a", "b", "  (inner: a!=b)") == 1, "eq_str mismatch -> 1")
 
     // expect_true / expect_false.
     fails += expect(expect_true(1 < 2, "  (inner: 1<2)") == 0, "expect_true -> 0")

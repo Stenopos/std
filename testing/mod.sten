@@ -6,12 +6,12 @@
 /// Results thread through return values because Stenopos has no module-level
 /// mutable globals — the same shape the compiler's own self-host tests use.
 ///
-///   import std.testing.{expect, expect_eq_int, expect_eq_str, report}
+///   import std.testing.{expect, expect_eq, report}
 ///
 ///   func main() -> int32 {
 ///       int32 fails = 0
 ///       fails += expect(1 + 1 == 2, "addition")
-///       fails += expect_eq_int(2 * 3, 6, "multiplication")
+///       fails += expect_eq(2 * 3, 6, "multiplication")
 ///       return report(fails)
 ///   }
 module std.testing
@@ -26,30 +26,13 @@ pub func expect(bool cond, str name) -> int32 {
     return 1
 }
 
-/// Assert two int32 values are equal; on failure the line shows both.
-pub func expect_eq_int(int32 got, int32 want, str name) -> int32 {
+/// Assert two values are equal; on failure the line shows both. Any type
+/// with `==` that prints in a string works: numbers, `bool`, `str`, enums.
+pub func expect_eq[T](T got, T want, str name) -> int32 {
     if (got == want) {
         return expect(true, name)
     }
     println("  FAIL {name}: got {got}, want {want}")
-    return 1
-}
-
-/// Assert two int64 values are equal.
-pub func expect_eq_int64(int64 got, int64 want, str name) -> int32 {
-    if (got == want) {
-        return expect(true, name)
-    }
-    println("  FAIL {name}: got {got}, want {want}")
-    return 1
-}
-
-/// Assert two strings are equal (by value).
-pub func expect_eq_str(str got, str want, str name) -> int32 {
-    if (got == want) {
-        return expect(true, name)
-    }
-    println("  FAIL {name}: got '{got}', want '{want}'")
     return 1
 }
 

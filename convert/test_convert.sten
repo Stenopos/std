@@ -2,7 +2,7 @@
 ///   STENOPOS_STD=<checkout> stenopos run std/convert/test_convert.sten
 module std.convert.tests
 
-import std.testing.{expect, expect_eq_int, expect_eq_str, report}
+import std.testing.{expect, expect_eq, report}
 import std.convert.{int_to_str, int64_to_str, float_to_str, bool_to_str}
 import std.convert.{is_int, parse_int, str_to_int, parse_int64, parse_int32}
 
@@ -11,13 +11,13 @@ func main() -> int32 {
     int32 fails = 0
 
     // value -> string
-    fails += expect_eq_str(int_to_str(42), "42", "int_to_str positive")
-    fails += expect_eq_str(int_to_str(0 - 7), "-7", "int_to_str negative")
-    fails += expect_eq_str(int_to_str(0), "0", "int_to_str zero")
-    fails += expect_eq_str(int64_to_str(cast[int64](1000000)), "1000000", "int64_to_str")
-    fails += expect_eq_str(float_to_str(3.5), "3.5", "float_to_str")
-    fails += expect_eq_str(bool_to_str(true), "true", "bool_to_str true")
-    fails += expect_eq_str(bool_to_str(false), "false", "bool_to_str false")
+    fails += expect_eq(int_to_str(42), "42", "int_to_str positive")
+    fails += expect_eq(int_to_str(0 - 7), "-7", "int_to_str negative")
+    fails += expect_eq(int_to_str(0), "0", "int_to_str zero")
+    fails += expect_eq(int64_to_str(cast[int64](1000000)), "1000000", "int64_to_str")
+    fails += expect_eq(float_to_str(3.5), "3.5", "float_to_str")
+    fails += expect_eq(bool_to_str(true), "true", "bool_to_str true")
+    fails += expect_eq(bool_to_str(false), "false", "bool_to_str false")
 
     // is_int
     fails += expect(is_int("42"), "is_int 42")
@@ -28,12 +28,12 @@ func main() -> int32 {
     fails += expect(!is_int("3.5"), "is_int float -> false")
 
     // parse_int
-    fails += expect_eq_int(parse_int("42"), 42, "parse_int 42")
-    fails += expect_eq_int(parse_int("-7"), 0 - 7, "parse_int -7")
-    fails += expect_eq_int(parse_int("0"), 0, "parse_int 0")
-    fails += expect_eq_int(parse_int("100"), 100, "parse_int 100")
-    fails += expect_eq_int(parse_int("42abc"), 42, "parse_int stops at non-digit")
-    fails += expect_eq_int(str_to_int("999"), 999, "str_to_int alias")
+    fails += expect_eq(parse_int("42"), 42, "parse_int 42")
+    fails += expect_eq(parse_int("-7"), 0 - 7, "parse_int -7")
+    fails += expect_eq(parse_int("0"), 0, "parse_int 0")
+    fails += expect_eq(parse_int("100"), 100, "parse_int 100")
+    fails += expect_eq(parse_int("42abc"), 42, "parse_int stops at non-digit")
+    fails += expect_eq(str_to_int("999"), 999, "str_to_int alias")
 
     // parse_int64: strict, null for anything that isn't a whole int64
     fails += expect((parse_int64("42") ?? 0) == 42, "parse_int64 42")
@@ -61,7 +61,7 @@ func main() -> int32 {
     fails += expect(parse_int32("x") == null, "parse_int32 junk -> null")
 
     // round trip
-    fails += expect_eq_int(parse_int(int_to_str(12345)), 12345, "int_to_str -> parse_int round trip")
+    fails += expect_eq(parse_int(int_to_str(12345)), 12345, "int_to_str -> parse_int round trip")
 
     return report(fails)
 }

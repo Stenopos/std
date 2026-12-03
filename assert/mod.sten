@@ -4,7 +4,7 @@
 /// conditions that should never happen in a correct program — not for expected
 /// failures (return a value or throw for those).
 ///
-///   import std.assert.{assert, assert_eq_int, unreachable}
+///   import std.assert.{assert, assert_eq, unreachable}
 ///
 ///   assert(index >= 0, "index must be non-negative")
 module std.assert
@@ -16,17 +16,19 @@ pub func assert(bool cond, str message) -> void {
     }
 }
 
-/// Abort unless `got == want`; the message shows both values.
-pub func assert_eq_int(int32 got, int32 want, str message) -> void {
+/// Abort unless `got == want`; the message shows both values. Any type with
+/// `==` that prints in a string works: numbers, `bool`, `str`, enums. Two
+/// integer types compare at the wider one (`assert_eq(xs.len(), 3, ..)`).
+pub func assert_eq[T](T got, T want, str message) -> void {
     if (got != want) {
         fail("assertion failed: {message} (got {got}, want {want})")
     }
 }
 
-/// Abort unless two strings are equal.
-pub func assert_eq_str(str got, str want, str message) -> void {
-    if (got != want) {
-        fail("assertion failed: {message} (got '{got}', want '{want}')")
+/// Abort if `got == unwanted`.
+pub func assert_ne[T](T got, T unwanted, str message) -> void {
+    if (got == unwanted) {
+        fail("assertion failed: {message} (both are {got})")
     }
 }
 

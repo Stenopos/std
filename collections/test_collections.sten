@@ -3,7 +3,8 @@
 /// Prints one ok/FAIL line per check and a PASS/FAIL summary.
 module std.collections.tests
 
-import std.collections.{range, repeat_i32, concat_i32, slice_i32}
+import std.collections.{range, concat_i32, slice_i32}
+import std.list.{fill}
 import std.collections.{sum_i32, sum_i64, sum_f64, min_of_i32, max_of_i32, min_of_f64, max_of_f64}
 import std.collections.{count_i32, count_str}
 
@@ -37,10 +38,12 @@ func test_building() -> int32 {
     List[int32] back = range(5, 2)
     fails += expect(back.len() == 0, "range reversed is empty")
 
-    List[int32] sevens = repeat_i32(7, 4)
-    fails += expect(sevens.len() == 4, "repeat_i32 length")
-    fails += expect(sevens.get(0) == 7 && sevens.get(3) == 7, "repeat_i32 values")
-    fails += expect(repeat_i32(1, 0).len() == 0, "repeat_i32 zero")
+    List[int32] sevens = fill(7, 4)
+    fails += expect(sevens.len() == 4, "fill length")
+    fails += expect(sevens.get(0) == 7 && sevens.get(3) == 7, "fill values")
+    fails += expect(fill(1, 0).len() == 0, "fill zero")
+    List[str] dashes = fill("-", 3)
+    fails += expect(dashes.len() == 3 && dashes.get(2) == "-", "fill a str (each a copy)")
 
     List[int32] ab = concat_i32(range(0, 3), range(10, 12))
     fails += expect(ab.len() == 5, "concat_i32 length")

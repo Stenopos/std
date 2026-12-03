@@ -7,7 +7,7 @@
 module std.assert.tests
 
 import std.testing.{expect, report}
-import std.assert.{assert, assert_eq_int, assert_eq_str, assert_false}
+import std.assert.{assert, assert_eq, assert_ne, assert_false}
 
 /// TODO: what `main` does.
 func main() -> int32 {
@@ -16,8 +16,11 @@ func main() -> int32 {
     // None of these should abort — if any did, the process would exit before
     // the checks below and `report` would never print PASS.
     assert(1 + 1 == 2, "arithmetic holds")
-    assert_eq_int(6, 6, "eq_int passes")
-    assert_eq_str("ok", "ok", "eq_str passes")
+    assert_eq(6, 6, "eq passes on int32")
+    assert_eq("ok", "ok", "eq passes on str")
+    List[int32] three = [1, 2, 3]
+    assert_eq(three.len(), 3, "eq widens a literal to int64")
+    assert_ne(true, false, "ne passes on bool")
     assert_false(1 > 2, "assert_false passes")
 
     fails += expect(true, "all passing assertions returned normally")
