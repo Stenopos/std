@@ -1,7 +1,7 @@
 /// TODO: what this module is for.
 module std.hash.tests
 
-import std.hash.{fnv1a_32_str, fnv1a_32_bytes, djb2_str, crc32_str, crc32_bytes}
+import std.hash.{fnv1a_32_str, fnv1a_32_bytes, djb2_str, crc32_str, crc32_bytes, md5_hex}
 
 /// TODO: what `expect` does.
 func expect(bool cond, str name) -> int32 {
@@ -68,6 +68,18 @@ func test_determinism() -> int32 {
     return fails
 }
 
+/// RFC 1321's test suite, and a two-block input.
+func test_md5() -> int32 {
+    int32 fails = 0
+    fails += expect(md5_hex("") == "d41d8cd98f00b204e9800998ecf8427e", "md5 empty")
+    fails += expect(md5_hex("a") == "0cc175b9c0f1b6a831c399e269772661", "md5 a")
+    fails += expect(md5_hex("abc") == "900150983cd24fb0d6963f7d28e17f72", "md5 abc")
+    fails += expect(md5_hex("message digest") == "f96b697d7cb7938d525a2f31aaf161d0", "md5 message digest")
+    fails += expect(md5_hex("abcdefghijklmnopqrstuvwxyz") == "c3fcd3d76192e4007dfb496cca67e13b", "md5 alphabet")
+    fails += expect(md5_hex("12345678901234567890123456789012345678901234567890123456789012345678901234567890") == "57edf4a22be3c955ac49da2e2107b67a", "md5 80 digits (two blocks)")
+    return fails
+}
+
 /// TODO: what `main` does.
 func main() -> void {
     int32 fails = 0
@@ -75,6 +87,7 @@ func main() -> void {
     fails += test_fnv()
     fails += test_crc32()
     fails += test_determinism()
+    fails += test_md5()
     if (fails > 0) {
         fail("FAIL: {fails} check(s) failed")
     }

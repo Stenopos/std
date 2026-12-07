@@ -8,10 +8,11 @@ written in Stenopos itself.
 | Module | Description | Status |
 |--------|-------------|--------|
 | `string` | Text utilities: split/join, trim, case, pad, search, char classes | **Implemented + tested** |
-| `math` | abs/sign/min/max/clamp (generic), gcd/lcm, pow_int, floor/ceil/round, sqrt (Newton's method), pi/e/tau | **Implemented + tested** |
+| `math` | abs/sign/min/max/clamp (generic), gcd/lcm, pow_int, floor/ceil/round, sqrt (Newton's method), isqrt (exact integer square root), pi/e/tau | **Implemented + tested** |
 | `list` | Generic `List[T]` helpers: first/last, contains/index_of/count, copy/concat/fill/reverse/take/drop | **Implemented + tested** |
 | `collections` | Typed List helpers: range, sum/min/max, count, concat, slice | **Implemented + tested** |
 | `sort` | Sorting and searching | **Implemented + tested** |
+| `heap` | A binary heap in a `List[T]` with your own order: `heap_push`, `heap_pop` (priority queues: Dijkstra, A*) | **Implemented + tested** |
 | `algo` | Small algorithms over `List[int32]` | **Implemented + tested** |
 | `io` | read_lines / write_lines / append_file over the file built-ins | **Implemented + tested** |
 | `os` | Programs without a shell: `execute(argv)`, `execute_with(argv, ExecOptions)` -> `Output { code, stdout, stderr }`; `environ()`; signals: `watch_signals`, `wait_signal`, `SIGTERM`...; the shell when wanted (`run`); argv helpers. execute and signals need Syntagma rc.7 | **Implemented + tested** |
@@ -22,7 +23,7 @@ written in Stenopos itself.
 | `hex`, `base64` | Encoding and decoding byte buffers | **Implemented + tested** |
 | `json` | A JSON value tree, parser and serializer | **Implemented + tested** |
 | `toml` | A TOML 1.0 reader for configuration (Tagma.toml, the registry index): a flat table of paths | **Implemented + tested** |
-| `hash` | Non-cryptographic hashes: FNV-1a, djb2, CRC-32 | **Implemented + tested** |
+| `hash` | Non-cryptographic hashes: FNV-1a, djb2, CRC-32, and MD5 (`md5`, `md5_hex`: broken for security, for checksums and old formats only) | **Implemented + tested** |
 | `crypto.sha1`, `crypto.sha256`, `crypto.sha512` | SHA-1 (for HMAC-SHA1 in HOTP/TOTP only), SHA-256 and SHA-512 (FIPS 180-4) over byte buffers; `sha256_init`/`sha256_block`/`sha256_finish` for code that feeds blocks itself | **Implemented + tested** |
 | `crypto.random` | A cryptographically secure random source (the OS's getrandom/getentropy): `random_bytes(n)` and `random_below(bound)` (rejection sampling, no modulo bias); failures throw | **Implemented + tested** |
 | `crypto.ct` | Constant-time equality for secrets: `ct_eq` (byte buffers), `ct_eq_str` | **Implemented + tested** |

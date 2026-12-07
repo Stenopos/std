@@ -5,7 +5,7 @@ module std.math.tests
 
 import std.math.{pi, e, tau, abs_i32, abs_i64, abs_f64, sign_i32, sign_i64, sign_f64}
 import std.math.{min, max, clamp, is_even, is_odd, pow_int, gcd, lcm}
-import std.math.{floor, ceil, round, sqrt}
+import std.math.{floor, ceil, round, sqrt, isqrt}
 
 /// TODO: what `expect` does.
 func expect(bool cond, str name) -> int32 {
@@ -120,6 +120,19 @@ func test_float_math() -> int32 {
     return fails
 }
 
+func test_isqrt() -> int32 {
+    int32 fails = 0
+    fails += expect(isqrt(0) == 0, "isqrt 0")
+    fails += expect(isqrt(1) == 1, "isqrt 1")
+    fails += expect(isqrt(15) == 3, "isqrt 15")
+    fails += expect(isqrt(16) == 4, "isqrt 16")
+    fails += expect(isqrt(17) == 4, "isqrt 17")
+    fails += expect(isqrt(999999999999) == 999999, "isqrt just under a square")
+    fails += expect(isqrt(1000000000000) == 1000000, "isqrt a square")
+    fails += expect(isqrt(9223372036854775807) == 3037000499, "isqrt of the largest int64")
+    return fails
+}
+
 /// TODO: what `main` does.
 func main() -> void {
     int32 fails = 0
@@ -129,6 +142,7 @@ func main() -> void {
     fails += test_min_max_clamp()
     fails += test_integer_math()
     fails += test_float_math()
+    fails += test_isqrt()
     if (fails > 0) {
         fail("FAIL: {fails} check(s) failed")
     }

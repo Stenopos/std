@@ -193,6 +193,32 @@ pub func round(float64 x) -> float64 {
     return floor(x + 0.5)
 }
 
+/// The integer square root: the largest `r` with `r * r <= n`. Exact for
+/// every int64 (no floating point). Throws on a negative `n`.
+pub func isqrt(int64 n) -> int64 {
+    if (n < 0) {
+        throw("isqrt: negative input")
+    }
+    if (n < 2) {
+        return n
+    }
+    // Newton's method from above: x falls to the root and stops there.
+    // The first guess, a power of two at or above the root, keeps x * x
+    // from overflowing.
+    int64 x = 1
+    while (x <= n / x) {
+        x = x * 2
+    }
+    while (true) {
+        int64 y = (x + n / x) / 2
+        if (y >= x) {
+            return x
+        }
+        x = y
+    }
+    return x
+}
+
 /// Square root by Newton's method (pure Stenopos, no libm).
 /// Accurate to well under 1e-9 relative error. Throws on negative input.
 pub func sqrt(float64 x) -> float64 {

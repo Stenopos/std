@@ -1,0 +1,62 @@
+/// Tests for std.heap.
+module std.heap.tests
+
+import std.heap.{heap_push, heap_pop}
+
+struct Step {
+    pub int64 dist
+    pub str at
+}
+
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}")
+    return 1
+}
+
+func test_min_max() -> int32 {
+    int32 fails = 0
+    List[int64] h = list_new()
+    for (v in [5, 1, 9, 3, 7, 2, 8]) {
+        heap_push(h, cast[int64](v), |int64 a, int64 b| -> bool a < b)
+    }
+    str got = ""
+    while (h.len() > 0) {
+        got = got + "{heap_pop(h, |int64 a, int64 b| -> bool a < b)} "
+    }
+    fails += expect(got == "1 2 3 5 7 8 9 ", "min-heap order")
+    List[int64] mx = list_new()
+    for (v in [4, 10, 6]) {
+        heap_push(mx, cast[int64](v), |int64 a, int64 b| -> bool a > b)
+    }
+    fails += expect(heap_pop(mx, |int64 a, int64 b| -> bool a > b) == 10, "max-heap top")
+    fails += expect(mx.len() == 2, "pop removes one")
+    return fails
+}
+
+func test_structs() -> int32 {
+    int32 fails = 0
+    List[Step] frontier = list_new()
+    heap_push(frontier, Step { dist: 7, at: "c" }, |Step a, Step b| -> bool a.dist < b.dist)
+    heap_push(frontier, Step { dist: 2, at: "a" }, |Step a, Step b| -> bool a.dist < b.dist)
+    heap_push(frontier, Step { dist: 4, at: "b" }, |Step a, Step b| -> bool a.dist < b.dist)
+    Step first = heap_pop(frontier, |Step a, Step b| -> bool a.dist < b.dist)
+    Step second = heap_pop(frontier, |Step a, Step b| -> bool a.dist < b.dist)
+    fails += expect(first.at == "a" && second.at == "b", "structs by distance")
+    fails += expect(frontier.get(0).at == "c", "peek is index 0")
+    return fails
+}
+
+func main() -> void {
+    int32 fails = 0
+    println("std.heap tests:")
+    fails += test_min_max()
+    fails += test_structs()
+    if (fails > 0) {
+        fail("FAIL: {fails} check(s) failed")
+    }
+    println("PASS: all std.heap checks passed")
+}

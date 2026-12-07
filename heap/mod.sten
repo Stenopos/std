@@ -1,0 +1,68 @@
+/// Stenopos standard library — heap module
+/// A binary heap kept in an ordinary `List[T]`: the element that goes first
+/// by `before` is always at index 0. Push and pop are O(log n); peeking is
+/// `h.get(0)`. Pure Stenopos, no FFI.
+///
+///   import std.heap.{heap_push, heap_pop}
+///
+///   List[Step] frontier = list_new()
+///   heap_push(frontier, Step { dist: 0, at: start }, |Step a, Step b| -> bool a.dist < b.dist)
+///   while (frontier.len() > 0) {
+///       Step s = heap_pop(frontier, |Step a, Step b| -> bool a.dist < b.dist)
+///       ..
+///   }
+///
+/// `before(a, b)` says `a` comes out first; `|a, b| a < b` is a min-heap and
+/// `|a, b| a > b` a max-heap. Use the same `before` for every call on a heap.
+module std.heap
+
+/// Swap elements `i` and `j` of `h`.
+func swap_at[T](List[T] h, int64 i, int64 j) -> void {
+    T t = h.get(i).clone()
+    h.set(i, h.get(j).clone())
+    h.set(j, t)
+}
+
+/// Add `x` to the heap `h`.
+pub func heap_push[T](List[T] h, T x, fn(T, T)->bool before) -> void {
+    h.push(x)
+    int64 i = h.len() - 1
+    while (i > 0) {
+        int64 up = (i - 1) / 2
+        if (!before(h.get(i), h.get(up))) {
+            return
+        }
+        swap_at(h, i, up)
+        i = up
+    }
+}
+
+/// Take the element that goes first out of the heap `h` (which must not be
+/// empty: check `h.len() > 0`).
+pub func heap_pop[T](List[T] h, fn(T, T)->bool before) -> T {
+    T last = h.pop()
+    int64 n = h.len()
+    if (n == 0) {
+        return last
+    }
+    T top = h.get(0).clone()
+    h.set(0, last)
+    int64 i = 0
+    while (true) {
+        int64 l = 2 * i + 1
+        int64 r = l + 1
+        int64 m = i
+        if (l < n && before(h.get(l), h.get(m))) {
+            m = l
+        }
+        if (r < n && before(h.get(r), h.get(m))) {
+            m = r
+        }
+        if (m == i) {
+            return top
+        }
+        swap_at(h, i, m)
+        i = m
+    }
+    return top
+}

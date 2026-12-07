@@ -92,3 +92,114 @@ pub func crc32_str(str s) -> int64 {
     }
     return crc ^ 4294967295
 }
+
+// --- MD5 (RFC 1321) ------------------------------------------------------
+// MD5 is BROKEN for security: collisions are cheap to make. It is here for
+// what still uses it as a plain checksum or identifier (file formats, old
+// protocols, puzzles). For anything an attacker may choose, use std.crypto
+// (SHA-256 or better).
+
+/// An MD5 digest: four 32-bit words, in the order MD5 writes them.
+pub struct Md5Digest {
+    pub uint32 a
+    pub uint32 b
+    pub uint32 c
+    pub uint32 d
+}
+
+func md5_rotl(uint32 x, uint32 n) -> uint32 {
+    return (x << n) | (x >> (32 - n))
+}
+
+/// The MD5 digest of a string's bytes. Not for security (see above).
+pub func md5(str text) -> Md5Digest {
+    int64 length = text.len()
+    int64 blocks = (length + 8) / 64 + 1
+    int64 length_starts = blocks * 64 - 8
+    // K[i] = floor(2^32 * |sin(i + 1)|).
+    uint32[64] k = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
+    ]
+    uint32[16] shifts = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+    uint32 a0 = 0x67452301
+    uint32 b0 = 0xefcdab89
+    uint32 c0 = 0x98badcfe
+    uint32 d0 = 0x10325476
+    for (block in 0..blocks) {
+        // The block as 16 little-endian words: the text, then 0x80, then
+        // zeros, and the length in bits in the last 8 bytes of the last block.
+        uint32[16] words = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        for (spot in 0..64) {
+            int64 at = block * 64 + spot
+            uint32 byte = 0
+            if (at < length) {
+                byte = cast[uint32](text.byte_at(at))
+            } else if (at == length) {
+                byte = 128
+            } else if (at >= length_starts) {
+                byte = cast[uint32](((length * 8) >> ((at - length_starts) * 8)) & 255)
+            }
+            words[spot / 4] = words[spot / 4] | (byte << cast[uint32]((spot % 4) * 8))
+        }
+        uint32 a = a0
+        uint32 b = b0
+        uint32 c = c0
+        uint32 d = d0
+        for (round in 0..64) {
+            uint32 f = 0
+            int64 g = 0
+            if (round < 16) {
+                f = (b & c) | (~b & d)
+                g = round
+            } else if (round < 32) {
+                f = (d & b) | (~d & c)
+                g = (5 * round + 1) % 16
+            } else if (round < 48) {
+                f = b ^ c ^ d
+                g = (3 * round + 5) % 16
+            } else {
+                f = c ^ (b | ~d)
+                g = (7 * round) % 16
+            }
+            uint32 mixed = wrapping_add(wrapping_add(a, f), wrapping_add(k[round], words[g]))
+            a = d
+            d = c
+            c = b
+            b = wrapping_add(b, md5_rotl(mixed, shifts[(round / 16) * 4 + round % 4]))
+        }
+        a0 = wrapping_add(a0, a)
+        b0 = wrapping_add(b0, b)
+        c0 = wrapping_add(c0, c)
+        d0 = wrapping_add(d0, d)
+    }
+    return Md5Digest { a: a0, b: b0, c: c0, d: d0 }
+}
+
+func md5_word_hex(uint32 word) -> str {
+    str digits = "0123456789abcdef"
+    str out = ""
+    for (byte in 0..4) {
+        uint32 value = (word >> cast[uint32](byte * 8)) & 255
+        int64 high = cast[int64](value >> 4)
+        int64 low = cast[int64](value & 15)
+        out = out + digits.substring(high, high + 1) + digits.substring(low, low + 1)
+    }
+    return out
+}
+
+/// A digest as its 32 lowercase hex digits, as `md5sum` prints it.
+pub func md5_digest_hex(Md5Digest digest) -> str {
+    return md5_word_hex(digest.a) + md5_word_hex(digest.b) + md5_word_hex(digest.c) + md5_word_hex(digest.d)
+}
+
+/// The MD5 of a string as 32 lowercase hex digits. Not for security.
+pub func md5_hex(str text) -> str {
+    return md5_digest_hex(md5(text))
+}
