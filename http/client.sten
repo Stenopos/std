@@ -4,7 +4,7 @@
 /// module from std.http so that only programs that fetch things link
 /// OpenSSL; a server imports std.http alone.
 ///
-///   Response r = get("https://gitea.tuxsmash.com/api/v1/version")
+///   Response r = get("https://example.com/api/v1/version")
 ///   Response p = post_json("http://localhost:8080/jobs", "\{\"id\": 1\}")
 ///   ClientRequest q = request("GET", "https://10.0.0.1/proxy/network/api/self")
 ///   q.tls = pinned("5f:3a:...")          // a device with a self-signed certificate

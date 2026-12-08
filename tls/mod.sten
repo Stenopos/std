@@ -6,7 +6,7 @@
 /// built and where it runs (Debian: `libssl3`, which comes with
 /// ca-certificates). Every function declares @cap(Network).
 ///
-///   TlsConn c = connect("gitea.tuxsmash.com", 443, verified())   // CAs + name
+///   TlsConn c = connect("example.com", 443, verified())           // CAs + name
 ///   TlsConn u = connect("10.0.0.1", 443, pinned("5f:3a:..."))     // a self-signed
 ///   discard send(c, "GET / HTTP/1.1\r\nHost: ...\r\n\r\n")       //   console
 ///   str? got = recv_timeout(c, 5000)
