@@ -13,11 +13,11 @@ written in Stenopos itself.
 | `collections` | Typed List helpers: range, sum/min/max, count, concat, slice | **Implemented + tested** |
 | `sort` | Sorting and searching | **Implemented + tested** |
 | `heap` | A binary heap in a `List[T]` with your own order: `heap_push`, `heap_pop` (priority queues: Dijkstra, A*) | **Implemented + tested** |
-| `algo` | Small algorithms over `List[int32]` | **Implemented + tested** |
+| `algo` | `unique` (drop consecutive duplicates) for any element type | **Implemented + tested** |
 | `io` | read_lines / write_lines / append_file over the file built-ins | **Implemented + tested** |
 | `os` | Programs without a shell: `execute(argv)`, `execute_with(argv, ExecOptions)` -> `Output { code, stdout, stderr }`; `environ()`; signals: `watch_signals`, `wait_signal`, `SIGTERM`...; the shell when wanted (`run`); argv helpers. execute and signals need Syntagma rc.7 | **Implemented + tested** |
 | `time` | Clocks (`unix`, `mono_ns`), `sleep_ms`, the UTC/local calendar, `format`/`rfc3339` (int64 seconds: exact past 2038). Needs Syntagma rc.7 | **Implemented + tested** |
-| `convert` | Primitive ↔ string: int/int64/float/bool_to_str, parse_int, is_int | **Implemented + tested** |
+| `convert` | Primitive ↔ string: int/int64/float/bool_to_str, parse_int32 / parse_int64 (null when not a number or out of range), is_int | **Implemented + tested** |
 | `fmt` | Number and string formatting, radix conversion | **Implemented + tested** |
 | `bytes` | Byte buffers: building, little/big-endian reads and writes | **Implemented + tested** |
 | `hex`, `base64` | Encoding and decoding byte buffers | **Implemented + tested** |
@@ -38,11 +38,12 @@ written in Stenopos itself.
 | `crypto.sshsig` | SSH signatures (`ssh-keygen -Y sign`) for ssh-ed25519 keys: namespace- and key-bound verification | **Implemented + tested** |
 | `random` | A seeded, deterministic pseudo-random number generator (not for secrets: see `crypto.random`) | **Implemented + tested** |
 | `logging` | Leveled logging (TRACE..FATAL) to the console or a file, with component tags | **Implemented + tested** |
-| `testing` | A tiny unit-test framework: expect / expect_eq_* / report | **Implemented + tested** |
-| `assert` | Runtime assertions built on `fail`: assert / assert_eq_* / unreachable | **Implemented + tested** |
+| `testing` | A tiny unit-test framework: expect / expect_eq / expect_true / expect_false / report | **Implemented + tested** |
+| `assert` | Runtime assertions built on `fail`: assert / assert_eq / assert_ne / assert_false / unreachable | **Implemented + tested** |
 | `fs` | Files and directories without a shell: `read` (null when missing), `write_atomic`, `list_dir`, `stat`, `exists`, `mkdir_all`, `rename`, `remove`, `remove_all`, `chmod`, `temp_dir`, `set_umask`; failures throw with the reason. Needs Syntagma rc.7 | **Implemented + tested** |
 | `net` | TCP by name, IPv4 or IPv6: `connect`, `connect_timeout`, `listen`, `listen_on`, `accept`, `recv`, `recv_timeout`, `send`, `poll`, `resolve`; failures throw with the reason. Needs Syntagma rc.7 | **Implemented + tested** |
 | `http` | HTTP/1.1 server (keep-alive, chunked, strict framing; size limits and whole-head/whole-body deadlines) and client (`std.http.client`: http and https, response size limits; a body cut short of its Content-Length or last chunk throws) | **Implemented + tested** |
+| `tls` | TLS 1.2/1.3 client connections over OpenSSL 3: `connect`, `connect_timeout` with `verified()` (system CAs and host name) or `pinned(sha256)`, `send`, `recv`, `recv_timeout`, `close`. Links OpenSSL into programs that import it | **Implemented + tested** |
 | `kernel` | Linux kernel-module FFI bindings (printk, uaccess, chrdev, errno) | Designed |
 
 Every implemented module has a sibling test program (`<mod>/test_<mod>.sten`)
@@ -56,29 +57,10 @@ tests import each other across modules (e.g. `os` uses `testing`), so point
 
 ```bash
 export STENOPOS_STD=$(pwd)
-stenopos run string/test_string.sten
-stenopos run math/test_math.sten
-stenopos run list/test_list.sten
-stenopos run collections/test_collections.sten
-stenopos run io/test_io.sten
-stenopos run testing/test_testing.sten
-stenopos run os/test_os.sten
-stenopos run time/test_time.sten
-stenopos run net/test_net.sten
-stenopos run fs/test_fs.sten
-stenopos run os/test_exec.sten
-stenopos run convert/test_convert.sten
-stenopos run assert/test_assert.sten
-stenopos run crypto/test_sha.sten
-stenopos run crypto/test_hmac.sten
-stenopos run crypto/test_hkdf.sten
-stenopos run crypto/test_otp.sten
-stenopos run crypto/test_pbkdf2.sten
-stenopos run crypto/test_scrypt.sten
-stenopos run crypto/test_x25519.sten
-stenopos run crypto/test_chacha20poly1305.sten
-stenopos run crypto/test_random.sten
-stenopos run crypto/test_ed25519.sten
+stenopos run string/test_string.sten      # one module
+for t in */test_*.sten; do                # all of them
+    stenopos run "$t" || echo "FAILED: $t"
+done
 ```
 
 All of them print `PASS` on a green tree.
@@ -86,11 +68,17 @@ All of them print `PASS` on a green tree.
 ## A taste
 
 ```stenopos
+import std.string.{split, join, trim, to_upper}
+import std.math.{sqrt, gcd, clamp}
+import std.list.{contains, reverse}
+import std.collections.{range, sum_i32}
+import std.io.{read_lines}
+
 // string
 List[str] parts = split("a,b,c", ",")        // ["a", "b", "c"]
 str joined = join(parts, " | ")              // "a | b | c"
 str t = trim("  hi  ")                       // "hi"
-str u = to_upper("stenopos")                  // "STENOPOS"
+str u = to_upper("stenopos")                 // "STENOPOS"
 
 // math
 float64 r = sqrt(2.0)                        // 1.41421...
@@ -100,36 +88,37 @@ int32 c = clamp(v, 0, 100)                   // generic min/max/clamp
 // list (generic over the element type)
 List[str] names = list_new()
 names.push("stenopos")
-bool has = contains(names, "stenopos")        // true, works for any List[T]
+bool has = contains(names, "stenopos")       // true, works for any List[T]
 List[str] rev = reverse(names)               // new reversed list
 
 // collections
-List[int32] xs = range(1, 5)                 // [1, 2, 3, 4, 5]
-int32 total = sum_i32(xs)                    // 15
+List[int32] xs = range(1, 5)                 // [1, 2, 3, 4]: the end is excluded
+int32 total = sum_i32(xs)                    // 10
 
-// io
+// io (the calling function declares @cap(File))
 List[str] lines = read_lines("data.txt")
 ```
 
 ## How std is loaded
 
-Stenopos compiles **whole programs from source** — there is no binary library
-format yet. Today, std modules are compiled together with your program like
-any other Stenopos source. The planned resolution (tracked on the roadmap):
+Stenopos compiles **whole programs from source**: there is no binary library
+format yet. std modules are compiled together with your program like any
+other Stenopos source:
 
-1. `import std.string` will resolve against an installed std tree — the
-   `STENOPOS_STD` environment variable, or a `std/` directory shipped next to
-   the compiler binary.
+1. `import std.string` resolves against a std tree: the one `STENOPOS_STD`
+   names, or else the tree installed with the toolchain (under the install
+   prefix), so an installed compiler needs no configuration.
 2. The compiler merges the imported std sources into your program's build,
    exactly as it merges your own modules.
-3. Later, a package manager (`stenopos add`) and a precompiled module cache
-   take over distribution; the source-tree model stays as the fallback.
+3. Packages other than std come from the registry through tagma
+   (`tagma dependency add <ns/name>`), also as source.
 
 Design notes: functions are free functions (not methods) so they work with
 Stenopos's current module system; names carry explicit type suffixes
 (`sum_i32`, `abs_f64`) where generics can't yet express the constraint, and
-generics (`min[T]`, `clamp[T]`) where they can. No FFI — everything,
-including `sqrt`, is pure Stenopos over the language's built-ins. (`repeat`
+generics (`min[T]`, `clamp[T]`) where they can. No FFI except in `kernel`
+(the kernel's C ABI) and `tls` (OpenSSL): everything else, including `sqrt`,
+is pure Stenopos over the language's built-ins. (`repeat`
 turned out to be reserved by the compiler, hence `repeat_str`.)
 
 ## Writing a Linux kernel module
@@ -162,8 +151,10 @@ Phase 18); the bindings define the intended surface today.
 
 ## Contributing
 
-Each module lives in its own directory with a `mod.sten` entry point. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+Each module lives in its own directory with a `mod.sten` entry point and a
+`test_<mod>.sten` beside it. `check-style.sh` must pass (every source
+formatted and lint-clean), and commits need a DCO sign-off (`git commit -s`).
 
 ## Documentation
 
-Full API reference: [stenopos.github.io/reference/stdlib](https://stenopos.github.io/language/reference/stdlib/)
+Full API reference: [stenopos.github.io/language/reference/stdlib](https://stenopos.github.io/language/reference/stdlib/)
