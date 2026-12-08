@@ -96,6 +96,46 @@ func test_errors() -> int32 {
     return fails
 }
 
+/// Does parsing `input` throw (rather than return, or abort the program)?
+func throws(str input) -> bool {
+    try {
+        Json v = parse(input)
+    } catch (Error e) {
+        return true
+    }
+    return false
+}
+
+/// Untrusted input: every malformed document throws, none aborts.
+func test_untrusted() -> int32 {
+    int32 fails = 0
+    fails += roundtrip("9223372036854775807", "int64 max")
+    fails += roundtrip("-9223372036854775808", "int64 min")
+    fails += expect(throws("9223372036854775808"), "int64 max + 1 throws")
+    fails += expect(throws("-9223372036854775809"), "int64 min - 1 throws")
+    fails += expect(throws("123456789012345678901234567890"), "a 30-digit number throws")
+    fails += expect(throws("01"), "a leading zero throws")
+    fails += expect(throws("-01"), "a negative leading zero throws")
+    fails += expect_str(serialize(parse("[0,-0,10]")), "[0,0,10]", "zeroes (-0 is the integer 0)")
+    fails += expect_str(serialize(parse("\"\\u0041\\u00e9\"")), "\"A" + str_from_byte(195) + str_from_byte(169) + "\"", "\\u escapes")
+    fails += expect_str(serialize(parse("\"\\ud83d\\ude00\"")), "\"" + str_from_byte(240) + str_from_byte(159) + str_from_byte(152) + str_from_byte(128) + "\"", "a surrogate pair")
+    fails += expect_str(serialize(parse("\"a\\bb\\fc\"")), "\"a\\u0008b\\u000cc\"", "\\b and \\f")
+    fails += expect(throws("\"\\ud83d x\""), "a lone high surrogate throws")
+    fails += expect(throws("\"\\ude00\""), "a lone low surrogate throws")
+    fails += expect(throws("\"\\u12\""), "a short \\u throws")
+    fails += expect(throws("\"\\u0000\""), "\\u0000 throws")
+    str deep = ""
+    str close = ""
+    int32 i = 0
+    while (i < 600) {
+        deep = deep + "["
+        close = close + "]"
+        i = i + 1
+    }
+    fails += expect(throws(deep + close), "nesting past MAX_DEPTH throws")
+    return fails
+}
+
 /// TODO: what `main` does.
 func main() -> void {
     int32 fails = 0
@@ -105,6 +145,7 @@ func main() -> void {
     fails += test_whitespace_and_escape()
     fails += test_constructors()
     fails += test_errors()
+    fails += test_untrusted()
     if (fails > 0) {
         fail("FAIL: {fails} check(s) failed")
     }
