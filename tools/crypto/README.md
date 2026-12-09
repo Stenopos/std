@@ -14,11 +14,18 @@ These scripts reproduce them:
 `ref_ed25519.py` is a Python model of the verifier with the same structure as
 the Stenopos code; the test generator checks every case against it.
 
+The generators no longer reproduce `sha*.sten` and `ed25519.sten` byte for
+byte: those files have since gained `///` doc comments by hand, and
+`sha256.sten` its block API (`sha256_init`/`sha256_block`/`sha256_finish`)
+and a different layout for its constant table. Generate into a scratch
+directory and compare the constants, rather than over `crypto/`:
+
 ```bash
 cd tools/crypto
-python3 gen_sha.py ../../crypto
-python3 gen_ed25519.py ../../crypto . ed25519.sten.in
+mkdir -p /tmp/gen
+python3 gen_sha.py /tmp/gen
+python3 gen_ed25519.py /tmp/gen . ed25519.sten.in
+diff <(grep -o '0x[0-9a-f_]*' /tmp/gen/sha512.sten) <(grep -o '0x[0-9a-f_]*' ../../crypto/sha512.sten)
 ```
 
-Regenerating `sha*.sten` and `ed25519.sten` must produce identical files.
 The test generators make new keys and signatures each run.
