@@ -7,7 +7,8 @@ module std.testing.tests
 
 import std.testing.{expect, expect_eq, expect_true, expect_false, report}
 
-/// TODO: what `main` does.
+/// Check expect, expect_eq, expect_true, expect_false and report against
+/// themselves, and return `report(fails)`.
 func main() -> int32 {
     int32 fails = 0
 

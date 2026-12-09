@@ -7,7 +7,7 @@ import std.math.{pi, e, tau, abs_i32, abs_i64, abs_f64, sign_i32, sign_i64, sign
 import std.math.{min, max, clamp, is_even, is_odd, pow_int, gcd, lcm}
 import std.math.{floor, ceil, round, sqrt, isqrt}
 
-/// TODO: what `expect` does.
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
     if (cond) {
         println("  ok   {name}")
@@ -22,7 +22,7 @@ func approx(float64 a, float64 b, float64 eps) -> bool {
     return abs_f64(a - b) < eps
 }
 
-/// TODO: what `test_constants` does.
+/// pi, e and tau to seven decimal places.
 func test_constants() -> int32 {
     int32 fails = 0
     fails += expect(approx(pi(), 3.14159265, 0.0000001), "pi value")
@@ -31,7 +31,7 @@ func test_constants() -> int32 {
     return fails
 }
 
-/// TODO: what `test_abs_sign` does.
+/// abs and sign for int32, int64 and float64.
 func test_abs_sign() -> int32 {
     int32 fails = 0
     int32 neg5 = -5
@@ -49,7 +49,7 @@ func test_abs_sign() -> int32 {
     return fails
 }
 
-/// TODO: what `test_min_max_clamp` does.
+/// The generic min, max and clamp on integers and floats.
 func test_min_max_clamp() -> int32 {
     int32 fails = 0
     fails += expect(min(3, 7) == 3 && max(3, 7) == 7, "min/max int32")
@@ -63,7 +63,7 @@ func test_min_max_clamp() -> int32 {
     return fails
 }
 
-/// TODO: what `test_integer_math` does.
+/// is_even, is_odd, pow_int (a negative exponent throws), gcd and lcm.
 func test_integer_math() -> int32 {
     int32 fails = 0
     int64 neg4 = 0
@@ -94,7 +94,7 @@ func test_integer_math() -> int32 {
     return fails
 }
 
-/// TODO: what `test_float_math` does.
+/// floor, ceil, round and sqrt (a negative argument throws).
 func test_float_math() -> int32 {
     int32 fails = 0
     fails += expect(approx(floor(2.7), 2.0, 0.000001), "floor positive")
@@ -133,7 +133,8 @@ func test_isqrt() -> int32 {
     return fails
 }
 
-/// TODO: what `main` does.
+/// Run every check; print PASS, or fail the program with the number that
+/// failed.
 func main() -> void {
     int32 fails = 0
     println("std.math tests:")

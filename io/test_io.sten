@@ -5,7 +5,7 @@ module std.io.tests
 
 import std.io.{read_lines, write_lines, append_file}
 
-/// TODO: what `expect` does.
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
     if (cond) {
         println("  ok   {name}")
@@ -15,7 +15,7 @@ func expect(bool cond, str name) -> int32 {
     return 1
 }
 
-/// TODO: what `test_roundtrip` does.
+/// write_lines then read_lines gives the same lines.
 @cap(File)
 func test_roundtrip(str path) -> int32 {
     int32 fails = 0
@@ -35,7 +35,7 @@ func test_roundtrip(str path) -> int32 {
     return fails
 }
 
-/// TODO: what `test_append` does.
+/// append_file adds a line to an existing file and writes into an empty one.
 @cap(File)
 func test_append(str path) -> int32 {
     int32 fails = 0
@@ -53,7 +53,7 @@ func test_append(str path) -> int32 {
     return fails
 }
 
-/// TODO: what `test_missing_file` does.
+/// read_lines of a missing file is an empty list.
 @cap(File)
 func test_missing_file() -> int32 {
     int32 fails = 0
@@ -62,7 +62,7 @@ func test_missing_file() -> int32 {
     return fails
 }
 
-/// TODO: what `main` does.
+/// Run the io checks on a file under /tmp; print PASS, or fail the program.
 @cap(File)
 func main() -> void {
     int32 fails = 0

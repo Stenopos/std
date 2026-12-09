@@ -6,7 +6,7 @@ module std.hex.tests
 
 import std.hex.{hex_encode, hex_decode}
 
-/// TODO: what `expect` does.
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
     if (cond) {
         println("  ok   {name}")
@@ -16,7 +16,7 @@ func expect(bool cond, str name) -> int32 {
     return 1
 }
 
-/// TODO: what `expect_str` does.
+/// Like `expect`, for `got == want`; a failure prints both strings.
 func expect_str(str got, str want, str name) -> int32 {
     if (got == want) {
         return expect(true, name)
@@ -25,7 +25,7 @@ func expect_str(str got, str want, str name) -> int32 {
     return 1
 }
 
-/// TODO: what `bytes_eq` does.
+/// Whether two byte buffers are equal.
 func bytes_eq(List[int32] a, List[int32] b) -> bool {
     if (a.len() != b.len()) {
         return false
@@ -40,7 +40,7 @@ func bytes_eq(List[int32] a, List[int32] b) -> bool {
     return true
 }
 
-/// TODO: what `make_bytes_255_0_16` does.
+/// The buffer [255, 0, 16].
 func make_bytes_255_0_16() -> List[int32] {
     List[int32] xs = list_new()
     xs.push(255)
@@ -49,7 +49,7 @@ func make_bytes_255_0_16() -> List[int32] {
     return xs
 }
 
-/// TODO: what `test_known_vectors` does.
+/// hex_encode and hex_decode of a known value and of the empty buffer.
 func test_known_vectors() -> int32 {
     int32 fails = 0
     fails += expect_str(hex_encode(make_bytes_255_0_16()), "ff0010", "hex_encode known vector")
@@ -59,7 +59,8 @@ func test_known_vectors() -> int32 {
     return fails
 }
 
-/// TODO: what `test_round_trip` does.
+/// Decoding an encoding gives back the input (0 to 3 bytes); upper-case input
+/// decodes.
 func test_round_trip() -> int32 {
     int32 fails = 0
 
@@ -91,7 +92,7 @@ func test_round_trip() -> int32 {
     return fails
 }
 
-/// TODO: what `test_invalid_input` does.
+/// An odd length or a non-hex character makes hex_decode throw.
 func test_invalid_input() -> int32 {
     int32 fails = 0
 
@@ -116,7 +117,8 @@ func test_invalid_input() -> int32 {
     return fails
 }
 
-/// TODO: what `main` does.
+/// Run every check; print PASS, or fail the program with the number that
+/// failed.
 func main() -> void {
     int32 fails = 0
     println("std.hex tests:")

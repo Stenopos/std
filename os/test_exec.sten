@@ -4,7 +4,7 @@ module std.os.exec_tests
 
 import std.os.{Output, ExecOptions, execute, execute_with, environ, watch_signals, wait_signal, SIGTERM, SIGHUP}
 
-/// TODO: what `expect` does.
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
     if (cond) {
         println("  ok   " + name)
@@ -31,7 +31,9 @@ func error_of_exec(List[str] argv) -> str {
     return ""
 }
 
-/// TODO: what `main` does.
+/// Check execute and execute_with (arguments, streams, environment, directory,
+/// input, large output, a signalled child, a missing program) and signal
+/// delivery; print PASS, or fail the program.
 @cap(Process)
 func main() -> void {
     int32 fails = 0

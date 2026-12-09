@@ -6,7 +6,8 @@ module std.crypto.ed25519_tests
 import std.crypto.ed25519.{ed25519_verify}
 import std.hex.{hex_decode}
 
-/// TODO: what `check` does.
+/// Verify `sig` of `msg` by `pk` (all hex) and compare the result with `want`;
+/// 1 on a mismatch.
 func check(str pk, str msg, str sig, bool want, str name) -> int32 {
     bool got = ed25519_verify(hex_decode(pk), hex_decode(msg), hex_decode(sig))
     if (got == want) {
@@ -17,7 +18,8 @@ func check(str pk, str msg, str sig, bool want, str name) -> int32 {
     return 1
 }
 
-/// TODO: what `main` does.
+/// Check generated valid and invalid signatures; print PASS, or fail the
+/// program.
 func main() -> void {
     int32 fails = 0
     println("std.crypto ed25519 tests:")

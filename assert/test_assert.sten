@@ -9,7 +9,8 @@ module std.assert.tests
 import std.testing.{expect, report}
 import std.assert.{assert, assert_eq, assert_ne, assert_false}
 
-/// TODO: what `main` does.
+/// Run passing assertions (any that aborted would stop the program) and return
+/// `report(fails)`.
 func main() -> int32 {
     int32 fails = 0
 

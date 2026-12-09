@@ -7,7 +7,7 @@ module std.list.tests
 import std.list.{is_empty, first, last, contains, index_of, count}
 import std.list.{copy, concat, fill, reverse, take, drop}
 
-/// TODO: what `expect` does.
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
     if (cond) {
         println("  ok   {name}")
@@ -17,7 +17,7 @@ func expect(bool cond, str name) -> int32 {
     return 1
 }
 
-/// TODO: what `test_inspecting` does.
+/// is_empty, first and last (first of an empty list throws).
 func test_inspecting() -> int32 {
     int32 fails = 0
     List[int32] xs = list_new()
@@ -41,7 +41,7 @@ func test_inspecting() -> int32 {
     return fails
 }
 
-/// TODO: what `test_searching` does.
+/// contains, index_of and count on int32 and str lists.
 func test_searching() -> int32 {
     int32 fails = 0
     List[int32] xs = list_new()
@@ -68,7 +68,7 @@ func test_searching() -> int32 {
     return fails
 }
 
-/// TODO: what `test_building` does.
+/// copy, concat, fill, reverse, take and drop.
 func test_building() -> int32 {
     int32 fails = 0
     List[int32] xs = list_new()
@@ -117,7 +117,8 @@ func test_building() -> int32 {
     return fails
 }
 
-/// TODO: what `main` does.
+/// Run every check; print PASS, or fail the program with the number that
+/// failed.
 func main() -> void {
     int32 fails = 0
     println("std.list tests:")

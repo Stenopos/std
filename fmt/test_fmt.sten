@@ -1,9 +1,10 @@
-/// TODO: what this module is for.
+/// Tests for std.fmt: radix conversion, padding and repetition, thousands
+/// separators.
 module std.fmt.tests
 
 import std.fmt.{to_hex, to_binary, to_octal, repeat_str, pad_left, pad_right, zero_pad, with_thousands}
 
-/// TODO: what `expect` does.
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
     if (cond) {
         println("  ok   {name}")
@@ -13,7 +14,7 @@ func expect(bool cond, str name) -> int32 {
     return 1
 }
 
-/// TODO: what `expect_str` does.
+/// Like `expect`, for `got == want`; a failure prints both strings.
 func expect_str(str got, str want, str name) -> int32 {
     if (got == want) {
         return expect(true, name)
@@ -22,7 +23,7 @@ func expect_str(str got, str want, str name) -> int32 {
     return 1
 }
 
-/// TODO: what `test_radix` does.
+/// to_hex, to_binary and to_octal, negative numbers included.
 func test_radix() -> int32 {
     int32 fails = 0
     fails += expect_str(to_hex(255), "ff", "to_hex 255")
@@ -36,7 +37,7 @@ func test_radix() -> int32 {
     return fails
 }
 
-/// TODO: what `test_pad_repeat` does.
+/// repeat_str, pad_left, pad_right and zero_pad.
 func test_pad_repeat() -> int32 {
     int32 fails = 0
     fails += expect_str(repeat_str("ab", 3), "ababab", "repeat_str ab x3")
@@ -49,7 +50,7 @@ func test_pad_repeat() -> int32 {
     return fails
 }
 
-/// TODO: what `test_thousands` does.
+/// with_thousands for small, large and negative numbers.
 func test_thousands() -> int32 {
     int32 fails = 0
     fails += expect_str(with_thousands(cast[int64](1234567)), "1,234,567", "thousands 1234567")
@@ -60,7 +61,8 @@ func test_thousands() -> int32 {
     return fails
 }
 
-/// TODO: what `main` does.
+/// Run every check; print PASS, or fail the program with the number that
+/// failed.
 func main() -> void {
     int32 fails = 0
     println("std.fmt tests:")

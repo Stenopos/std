@@ -1,4 +1,5 @@
-/// TODO: what this module is for.
+/// Tests for std.net on this machine only: offline name resolution, a refused
+/// port, an address that never answers, and a loopback conversation.
 module std.net.tests
 
 // std.net against this machine only: names it can resolve offline
@@ -6,7 +7,7 @@ module std.net.tests
 // and client talking over IPv6 loopback.
 import std.net.{Conn, Listener, resolve, connect, connect_timeout, listen_on, accept, recv, recv_timeout, send, poll, close, shutdown}
 
-/// TODO: what `expect` does.
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
     if (cond) {
         println("  ok   " + name)
@@ -27,7 +28,7 @@ func error_of_resolve(str host) -> str {
     return ""
 }
 
-/// TODO: what `error_of_connect` does.
+/// The message connect_timeout throws, or "" when it connects.
 @cap(Network)
 func error_of_connect(str host, int32 port, int32 ms) -> str {
     try {
@@ -39,7 +40,8 @@ func error_of_connect(str host, int32 port, int32 ms) -> str {
     return ""
 }
 
-/// TODO: what `test_errors` does.
+/// Resolving localhost and an IPv6 literal, and the messages for an unknown
+/// name, a refused port, no answer and a bracketed IPv6 target.
 @cap(Network)
 func test_errors() -> int32 {
     int32 fails = 0
@@ -57,7 +59,8 @@ func test_errors() -> int32 {
     return fails
 }
 
-/// TODO: what `test_conversation` does.
+/// A listener and a client over loopback (IPv6 where the system has it):
+/// timeouts, poll, the exchange and a closed peer.
 @cap(Network)
 func test_conversation() -> int32 {
     int32 fails = 0
@@ -103,7 +106,8 @@ func test_conversation() -> int32 {
     return fails
 }
 
-/// TODO: what `main` does.
+/// Run every check; print PASS, or fail the program with the number that
+/// failed.
 @cap(Network)
 func main() -> void {
     int32 fails = 0

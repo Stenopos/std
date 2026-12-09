@@ -6,7 +6,8 @@ import std.testing.{expect, expect_eq, report}
 import std.convert.{int_to_str, int64_to_str, float_to_str, bool_to_str}
 import std.convert.{is_int, parse_int, str_to_int, parse_int64, parse_int32}
 
-/// TODO: what `main` does.
+/// Check every conversion both ways, ranges and junk included, and return
+/// `report(fails)`.
 func main() -> int32 {
     int32 fails = 0
 

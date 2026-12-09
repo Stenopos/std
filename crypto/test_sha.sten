@@ -9,7 +9,7 @@ import std.crypto.sha256.{sha256, sha256_str}
 import std.crypto.sha512.{sha512, sha512_str}
 import std.hex.{hex_encode}
 
-/// TODO: what `expect_hex` does.
+/// Compare a digest's hex with `want`; 1 on a mismatch.
 func expect_hex(List[int32] got, str want, str name) -> int32 {
     str g = hex_encode(got)
     if (g == want) {
@@ -31,7 +31,8 @@ func msg(int32 n) -> List[int32] {
     return b
 }
 
-/// TODO: what `main` does.
+/// Check SHA-1, SHA-256 and SHA-512 digests against known values at many
+/// lengths; print PASS, or fail the program.
 func main() -> void {
     int32 fails = 0
     println("std.crypto sha tests:")

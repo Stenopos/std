@@ -1,9 +1,10 @@
-/// TODO: what this module is for.
+/// Tests for std.toml: scalars, escapes, tables, keys, arrays, arrays of
+/// tables, and refused documents.
 module std.toml.tests
 
 import std.toml.{Toml, parse_toml, toml_key, TOML_STRING, TOML_INT, TOML_TABLE, TOML_ARRAY, TOML_TABLES}
 
-/// TODO: what `expect` does.
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
     if (cond) {
         println("  ok   {name}")
@@ -13,7 +14,7 @@ func expect(bool cond, str name) -> int32 {
     return 1
 }
 
-/// TODO: what `expect_str` does.
+/// Like `expect`, for `got == want`; a failure prints both strings.
 func expect_str(str got, str want, str name) -> int32 {
     if (got == want) {
         return expect(true, name)
@@ -63,7 +64,8 @@ func expect_error(str src, str want, str name) -> int32 {
     return 1
 }
 
-/// TODO: what `test_scalars` does.
+/// Basic and literal strings, integers (`_` separators, zeros) and booleans
+/// with comments, and a missing key.
 func test_scalars() -> int32 {
     println("scalars")
     Toml t = ok_doc("# a comment\nname = \"json\"   # trailing\nlit = 'C:\\path'\nn = -42\nbig = 9_223_372_036_854_775_807\nyes = true\nno = false\n", "scalars read")
@@ -81,7 +83,8 @@ func test_scalars() -> int32 {
     return f
 }
 
-/// TODO: what `test_escapes` does.
+/// Basic-string escapes (`\b`, `\f`, `\u`, `\U` included); a surrogate or a
+/// value above U+10FFFF is refused.
 func test_escapes() -> int32 {
     println("escapes")
     Toml t = ok_doc("s = \"a\\tb\\n\\\"q\\\"\\\\ \\u0041\"\n", "escapes read")
@@ -96,7 +99,7 @@ func test_escapes() -> int32 {
     return f
 }
 
-/// TODO: what `test_tables` does.
+/// Headers, nested and inline tables, an empty array, and the keys' order.
 func test_tables() -> int32 {
     println("tables")
     Toml t = ok_doc("top = 1\n[package]\nname = \"x\"\n[package.meta]\nowner = \"o\"\n[dependencies]\njson = \{ package = \"stenopos/json\", version = \"1.2\", caps = [] \}\nutil = \{ path = \"../util\" \}\n", "tables read")
@@ -113,7 +116,7 @@ func test_tables() -> int32 {
     return f
 }
 
-/// TODO: what `test_dotted_and_quoted` does.
+/// Dotted keys and quoted keys that contain `/` or `.`.
 func test_dotted_and_quoted() -> int32 {
     println("dotted and quoted keys")
     Toml t = ok_doc("a.b.c = 1\n\"stenopos/json\" = \"1.2\"\n\"x.y\" = 2\n", "keys read")
@@ -126,7 +129,7 @@ func test_dotted_and_quoted() -> int32 {
     return f
 }
 
-/// TODO: what `test_arrays` does.
+/// Arrays across lines with comments and trailing commas, and nested arrays.
 func test_arrays() -> int32 {
     println("arrays")
     Toml t = ok_doc("caps = [\n  \"File\",   # reads its input\n  \"Network\",\n]\nnums = [1, 2, 3]\nnested = [[1], [2, 3]]\n", "arrays read")
@@ -139,7 +142,7 @@ func test_arrays() -> int32 {
     return f
 }
 
-/// TODO: what `test_array_of_tables` does.
+/// `[[name]]` arrays of tables and the tables under each element.
 func test_array_of_tables() -> int32 {
     println("arrays of tables")
     Toml t = ok_doc("name = \"json\"\n[[version]]\nversion = \"1.0.0\"\n[version.deps]\nx = \"1\"\n[[version]]\nversion = \"1.1.0\"\nyanked = true\n", "array of tables read")
@@ -151,7 +154,8 @@ func test_array_of_tables() -> int32 {
     return f
 }
 
-/// TODO: what `test_errors` does.
+/// Duplicate keys and tables, and unsupported or malformed values, give the
+/// expected message and line.
 func test_errors() -> int32 {
     println("errors")
     int32 f = 0
@@ -193,7 +197,8 @@ func test_radix_and_lines() -> int32 {
     return f
 }
 
-/// TODO: what `main` does.
+/// Run every group; print PASS and return 0, or print the failure count and
+/// return 1.
 func main() -> int32 {
     int32 failed = test_radix_and_lines() + test_scalars() + test_escapes() + test_tables() + test_dotted_and_quoted() + test_arrays() + test_array_of_tables() + test_errors()
     if (failed == 0) {

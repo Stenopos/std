@@ -11,7 +11,7 @@ import std.os.{Output, execute, run}
 import std.fs.{temp_dir, remove_all}
 import std.time.{mono_ms, sleep_ms}
 
-/// TODO: what `expect` does.
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
     if (cond) {
         println("  ok   " + name)
@@ -35,7 +35,9 @@ func get(str host, int32 port, TlsOptions o) -> str {
     }
 }
 
-/// TODO: what `main` does.
+/// Run a local `openssl s_server` with a self-signed certificate and check
+/// pinned, mis-pinned and unverified connections to it; skipped without
+/// openssl.
 @cap(Network)
 @cap(Process)
 @cap(File)

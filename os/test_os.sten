@@ -8,7 +8,7 @@ module std.os.tests
 import std.testing.{expect, expect_eq, report}
 import std.os.{run, run_ok, argc, arg_at, args, has_flag}
 
-/// TODO: what `main` does.
+/// Check run, run_ok and the argv helpers, and return `report(fails)`.
 @cap(Process)
 func main() -> int32 {
     int32 fails = 0

@@ -5,7 +5,8 @@ module std.crypto.sshsig_tests
 import std.crypto.sshsig.{sshsig_verify}
 import std.hex.{hex_decode}
 
-/// TODO: what `check` does.
+/// Verify an SSH signature of `msg_hex` for namespace `ns` and `key`, and
+/// compare the result with `want`; 1 on a mismatch.
 func check(str sig, str msg_hex, str ns, str key, bool want, str name) -> int32 {
     bool got = sshsig_verify(sig, hex_decode(msg_hex), ns, key)
     if (got == want) {
@@ -16,7 +17,8 @@ func check(str sig, str msg_hex, str ns, str key, bool want, str name) -> int32 
     return 1
 }
 
-/// TODO: what `main` does.
+/// Check ssh-keygen signatures and invalid variants of them; print PASS, or
+/// fail the program.
 func main() -> void {
     int32 fails = 0
     println("std.crypto sshsig tests:")

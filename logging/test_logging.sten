@@ -8,7 +8,8 @@ module std.logging.tests
 import std.testing.{expect, expect_eq, report}
 import std.logging.{Logger, FileLogger, level_name, level_from_name, level_trace, level_debug, level_info, level_warn, level_error, level_fatal, format_record, format_tagged, enabled, append_record}
 
-/// TODO: what `main` does.
+/// Check level order, names and parsing, record formatting, the console and
+/// file loggers' filters, and append_record; return `report(fails)`.
 @cap(File)
 func main() -> int32 {
     int32 fails = 0
