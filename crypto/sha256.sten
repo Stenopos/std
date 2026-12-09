@@ -7,8 +7,8 @@
 module std.crypto.sha256
 
 /// The eight words a SHA256 computation starts from (FIPS 180-4 §5.3.3),
-/// for code that feeds blocks itself (HMAC and PBKDF2 keep the state after
-/// the key's block and reuse it). See `sha256_block` and `sha256_finish`.
+/// for code that feeds blocks itself (PBKDF2 keeps the state after the key's
+/// block and reuses it). See `sha256_block` and `sha256_finish`.
 pub func sha256_init() -> List[uint32] {
     List[uint32] t = list_new()
     t.push(0x6a09e667)

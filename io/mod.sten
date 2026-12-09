@@ -3,9 +3,11 @@
 ///
 /// The compiler already provides read_file(path) -> str and
 /// write_file(path, content) -> bool as built-ins; this module adds the
-/// line-based conveniences on top. Note: read_file returns "" for a missing
-/// file (there is no error to catch yet), so an empty and an absent file look
-/// the same. exists()/stdin/stderr helpers wait on runtime support.
+/// line-based conveniences on top. read_file returns "" for a missing file, so
+/// an empty and an absent file look the same here; `std.fs` tells them apart
+/// (`read` is null for a missing file, `exists` asks directly) and throws on
+/// real failures. Standard input and error are built-ins: `read_line`,
+/// `read_stdin`, `eprintln`.
 module std.io
 
 /// Read a file and split it into lines (separated by '\n').

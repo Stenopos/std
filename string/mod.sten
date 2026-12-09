@@ -1,6 +1,10 @@
 /// Stenopos standard library — string module
-/// String utilities beyond the built-in methods (len, byte_at, substring,
-/// concatenation with +, == / != comparison).
+/// String utilities beyond what every `str` has with no import: `+`, `==` and
+/// `!=`, and the methods len, byte_at, char_at, substring (or slice), split,
+/// index_of, count, starts_with, ends_with, trim, to_upper, to_lower, replace,
+/// pad_left, pad_right, duplicate and parse_int. The rest (contains, is_empty,
+/// last_index_of, trim_start, repeat_str, join, ...) need this module; after
+/// `import std.string` they can also be called as methods.
 ///
 /// Byte-oriented: all positions and widths count bytes, and the case and
 /// classification helpers are ASCII-only. Unicode-aware versions come later.
@@ -98,8 +102,6 @@ pub func ends_with(str s, str suffix) -> bool {
 /// Byte offset of the first occurrence of `needle` in `s`, or -1 if absent.
 /// An empty needle is found at offset 0.
 pub func index_of(str s, str needle) -> int64 {
-    // (-1 is built from a variable because negative int literals currently
-    // lower as int32 even in int64 contexts — see language notes)
     int64 not_found = 0
     not_found -= 1
     int64 n = s.len()

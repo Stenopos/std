@@ -259,9 +259,9 @@ func content_length(List[str] headers) -> int64 {
 }
 
 /// What is wrong with a header line a program wants to send, or "": a CR, LF
-// or NUL would end the line early and let the rest pose as another header
-// or another message (response or request splitting, review RV-C4); and it
-// needs a token name before its colon.
+/// or NUL would end the line early and let the rest pose as another header
+/// or another message (response or request splitting, review RV-C4); and it
+/// needs a token name before its colon.
 func outgoing_header_problem(str h) -> str {
     int64 colon = h.index_of(":")
     int64 i = 0
@@ -295,9 +295,9 @@ func clean_target(str t) -> bool {
     return t != ""
 }
 
-// What is wrong with a request a program wants to send, or "": the method
-// must be a token, the target and host free of spaces and control
-// characters, each header one `Name: value` line (std.http.client's check).
+/// What is wrong with a request a program wants to send, or "": the method
+/// must be a token, the target and host free of spaces and control
+/// characters, each header one `Name: value` line (std.http.client's check).
 pub func outgoing_request_problem(str method, str target, str host, List[str] headers) -> str {
     if (!is_token(method)) {
         return "`" + method + "` is not a method"
@@ -643,7 +643,7 @@ pub func serve(Conn c, Limits l) -> HttpConn {
 // URLs and responses (the client itself is std.http.client)
 // ---------------------------------------------------------------------------
 
-// Where a URL points.
+/// Where a URL points.
 pub struct Url {
     pub bool https
     pub str host

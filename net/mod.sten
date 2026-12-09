@@ -28,7 +28,7 @@ pub struct Conn {
     pub int32 fd
 }
 
-/// TODO: what `target` does.
+/// `host:port` for messages, with an IPv6 address in brackets.
 func target(str host, int32 port) -> str {
     if (host.index_of(":") >= 0) {
         return "[" + host + "]:{port}"       // an IPv6 address

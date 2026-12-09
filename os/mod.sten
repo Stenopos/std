@@ -3,7 +3,7 @@
 /// (watch_signals, wait_signal, or into a channel: notify_signals), exit, exit_grace, the shell when you need it (run), and the
 /// arguments the program was started with.
 ///
-///   import std.os.{run, argc, arg, args, program_name}
+///   import std.os.{run, argc, arg_at, args, program_name}
 ///
 /// `run` shells out to a command and returns its exit code; the argv helpers
 /// expose the arguments the program was launched with.
@@ -31,7 +31,8 @@ pub struct ExecOptions {
     pub str stdin
 }
 
-/// TODO: what `nul_join` does.
+/// The strings each followed by a NUL byte, the form the runtime takes an argv
+/// or environment in.
 func nul_join(List[str] parts) -> str {
     str z = str_from_byte(0)
     str out = ""

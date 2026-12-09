@@ -8,7 +8,7 @@
 /// reads as a named call. `parse_int64` and `parse_int32` accept an optional
 /// sign and decimal digits, and nothing else: anything else, or a value out of
 /// the type's range, is null. `is_int` reports whether a whole string is a
-/// decimal integer.
+/// decimal integer, with no range check (see its doc).
 module std.convert
 
 /// The decimal text of an int32.
@@ -35,7 +35,9 @@ pub func bool_to_str(bool b) -> str {
 }
 
 /// True when `s` is a non-empty string of decimal digits, with an optional
-/// leading `-` — i.e. `parse_int` would consume all of it.
+/// leading `-`. Unlike `parse_int64`, it refuses a leading `+` and does not
+/// check the range: `is_int("+5")` is false, and `is_int` of a 30-digit
+/// number is true. To know whether a value fits, test `parse_int64(s) != null`.
 pub func is_int(str s) -> bool {
     int64 n = s.len()
     if (n == 0) {

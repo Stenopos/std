@@ -1,6 +1,6 @@
 /// Stenopos standard library — math module
-/// Pure-Stenopos math: no libm, no FFI. Constants are functions because the
-/// language has no module-level constants yet.
+/// Pure-Stenopos math: no libm, no FFI. The constants are functions (`pi()`),
+/// kept from before module-level `pub const` existed.
 module std.math
 
 // ---------------------------------------------------------------------------

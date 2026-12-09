@@ -14,15 +14,15 @@ func b64_alphabet() -> str {
     return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 }
 
-/// TODO: what `b64_char` does.
+/// The base64 alphabet character for a 6-bit value (0..63).
 func b64_char(int64 six_bits) -> str {
     str alphabet = b64_alphabet()
     return alphabet.substring(six_bits, six_bits + 1)
 }
 
 /// Map a base64 alphabet character's byte code to its 6-bit value (0..63).
-/// Throws on anything that isn't A-Z, a-z, 0-9, `+`, or `/` (callers handle
-/// `=` padding themselves before calling this).
+/// Returns -1 for anything that isn't A-Z, a-z, 0-9, `+`, or `/`; the caller
+/// throws (callers handle `=` padding themselves before calling this).
 func b64_value(int32 c) -> int32 {
     int32 v = 0 - 1
     if (c >= 'A' && c <= 'Z') {

@@ -12,7 +12,8 @@
 /// below are the intended surface.
 ///
 /// Submodules:
-///   kernel.errno    — standard negative errno constants (-EFAULT, -EBUSY, ...)
+///   kernel.errno    — errno constants, already negative (EFAULT is -14):
+///                     return them as they are, not negated
 ///   kernel.printk   — printk + pr_info/pr_warn/pr_err/pr_debug log helpers
 ///   kernel.uaccess  — copy_to_user / copy_from_user and safe helpers
 ///   kernel.chrdev   — struct file_operations, register/unregister_chrdev
@@ -21,7 +22,7 @@
 /// A minimal module looks like:
 ///
 ///   import kernel.printk.{pr_info}
-///   import kernel.module.{ModuleResult, MODULE_OK}
+///   import kernel.module.{MODULE_OK}
 ///
 ///   @section(".init.text")
 ///   pub func my_init() -> int32 {

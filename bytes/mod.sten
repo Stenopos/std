@@ -1,18 +1,17 @@
 /// Stenopos standard library — bytes module
 /// A byte buffer + byte helpers. Pure Stenopos, no FFI.
 ///
-/// A byte buffer is a plain `List[int32]`, each element in 0..255. Collections
-/// are VALUE types (copy-on-write): passing a list to a function does not let the
-/// function mutate the caller's list. So this module is written FUNCTIONALLY — an
-/// `append_*` returns a NEW buffer with the bytes added, leaving its argument
-/// untouched:
+/// A byte buffer is a plain `List[int32]`, each element in 0..255. A list
+/// parameter borrows the caller's list (a callee's `push` or `set` changes it),
+/// but this module is written FUNCTIONALLY by choice: an `append_*` returns a
+/// NEW buffer with the bytes added, leaving its argument untouched:
 ///
 ///   List[int32] buf = bytes_new()
 ///   buf = append_byte(buf, 0x41)
 ///   buf = append_u16_le(buf, 258)
 ///
-/// (You may also build a buffer directly with `list_new()` + `.push()` on your
-/// OWN local list — that is your list, so it grows in place.)
+/// (You may also build a buffer directly with `list_new()` + `.push()`; the list
+/// grows in place.)
 ///
 /// Security note: byte buffers preserve taint like any other value. A buffer
 /// built by decoding/parsing tainted input (e.g. `from_str` on `@tainted` user

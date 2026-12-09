@@ -146,7 +146,7 @@ pub func append_record(str path, int32 level, str msg) -> bool {
     return fs_append(path, format_record(level, msg) + "\n") == 0
 }
 
-/// A console logger: filters by `threshold` and prints to stdout, prefixing each
+/// A console logger: filters by `threshold` and prints to stderr, prefixing each
 /// record with an optional component `tag`. Needs no capability.
 pub struct Logger {
     pub int32 threshold

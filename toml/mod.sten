@@ -241,7 +241,7 @@ func decimal_int64(str d) -> int64? {
     return 0 - v
 }
 
-/// TODO: what `join_path` does.
+/// `a.b`, or just `b` at the top level (`a` empty).
 func join_path(str a, str b) -> str {
     if (a.len() == 0) {
         return b
@@ -249,12 +249,12 @@ func join_path(str a, str b) -> str {
     return a + "." + b
 }
 
-/// TODO: what `is_bare_char` does.
+/// Whether `c` may appear in a bare key: A-Z, a-z, 0-9, `_` or `-`.
 func is_bare_char(int32 c) -> bool {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
 }
 
-/// TODO: what `is_digit` does.
+/// Whether `c` is a decimal digit.
 func is_digit(int32 c) -> bool {
     return c >= '0' && c <= '9'
 }
@@ -281,7 +281,7 @@ struct Reader {
     Toml doc
     str table                            // the current [table] path
 
-    /// TODO: what `peek` does.
+    /// The byte at the cursor, or -1 at the end of the input.
     func peek() -> int32 {
         if (this.i < this.s.len()) {
             return this.s.byte_at(this.i)
@@ -289,7 +289,7 @@ struct Reader {
         return -1
     }
 
-    /// TODO: what `at` does.
+    /// The byte `k` places past the cursor, or -1 past the end of the input.
     func at(int64 k) -> int32 {
         if (this.i + k < this.s.len()) {
             return this.s.byte_at(this.i + k)
@@ -304,12 +304,13 @@ struct Reader {
         }
     }
 
-    /// TODO: what `failed` does.
+    /// Whether an error has been recorded.
     func failed() -> bool {
         return this.doc.error.len() > 0
     }
 
-    /// TODO: what `add` does.
+    /// Record a value of `kind` at `path`, its `closed` flag (see `Toml`) and
+    /// the current line.
     func add(str path, int32 kind, str value, int32 closed) -> void {
         this.doc.paths.push(path)
         this.doc.kinds.push(kind)
@@ -535,7 +536,9 @@ struct Reader {
         }
     }
 
-    /// TODO: what `read_integer` does.
+    /// Read a decimal integer (sign, `_` between digits; a `0x`/`0o`/`0b`
+    /// prefix goes to read_radix) and add it at `path`; records an error for
+    /// leading zeros, a float, a date, or a value beyond int64.
     func read_integer(str path) -> void {
         int64 start = this.i
         str digits = ""

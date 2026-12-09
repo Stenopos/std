@@ -11,7 +11,7 @@ module std.crypto.ed25519
 
 import std.crypto.sha512.{sha512}
 
-/// TODO: what `fe_d` does.
+/// The curve constant d = -121665/121666, as 16 limbs.
 func fe_d() -> List[int64] {
     List[int64] t = list_new()
     t.push(30883)
@@ -33,7 +33,7 @@ func fe_d() -> List[int64] {
     return t
 }
 
-/// TODO: what `fe_d2` does.
+/// 2d, as 16 limbs.
 func fe_d2() -> List[int64] {
     List[int64] t = list_new()
     t.push(61785)
@@ -55,7 +55,7 @@ func fe_d2() -> List[int64] {
     return t
 }
 
-/// TODO: what `fe_base_x` does.
+/// The x coordinate of the base point B, as 16 limbs.
 func fe_base_x() -> List[int64] {
     List[int64] t = list_new()
     t.push(54554)
@@ -77,7 +77,7 @@ func fe_base_x() -> List[int64] {
     return t
 }
 
-/// TODO: what `fe_base_y` does.
+/// The y coordinate of the base point B (4/5), as 16 limbs.
 func fe_base_y() -> List[int64] {
     List[int64] t = list_new()
     t.push(26200)
@@ -99,7 +99,7 @@ func fe_base_y() -> List[int64] {
     return t
 }
 
-/// TODO: what `fe_sqrtm1` does.
+/// sqrt(-1) mod p, as 16 limbs.
 func fe_sqrtm1() -> List[int64] {
     List[int64] t = list_new()
     t.push(41136)
@@ -121,7 +121,7 @@ func fe_sqrtm1() -> List[int64] {
     return t
 }
 
-/// TODO: what `order_l` does.
+/// The group order L as 32 little-endian bytes.
 func order_l() -> List[int32] {
     List[int32] t = list_new()
     t.push(237)
@@ -161,7 +161,7 @@ func order_l() -> List[int32] {
 
 // --- field arithmetic mod p = 2^255 - 19 -----------------------------------
 
-/// TODO: what `fe_zero` does.
+/// The field element 0.
 func fe_zero() -> List[int64] {
     List[int64] o = list_new()
     int32 i = 0
@@ -172,7 +172,7 @@ func fe_zero() -> List[int64] {
     return o
 }
 
-/// TODO: what `fe_one` does.
+/// The field element 1.
 func fe_one() -> List[int64] {
     List[int64] o = fe_zero()
     o.set(0, 1)
@@ -198,7 +198,7 @@ func fe_carry(List[int64] a) -> List[int64] {
     return o
 }
 
-/// TODO: what `fe_add` does.
+/// a + b, limb by limb, without carrying.
 func fe_add(List[int64] a, List[int64] b) -> List[int64] {
     List[int64] o = list_new()
     int64 i = 0
@@ -209,7 +209,7 @@ func fe_add(List[int64] a, List[int64] b) -> List[int64] {
     return o
 }
 
-/// TODO: what `fe_sub` does.
+/// a - b, limb by limb, without carrying (limbs may go negative).
 func fe_sub(List[int64] a, List[int64] b) -> List[int64] {
     List[int64] o = list_new()
     int64 i = 0
@@ -220,7 +220,8 @@ func fe_sub(List[int64] a, List[int64] b) -> List[int64] {
     return o
 }
 
-/// TODO: what `fe_mul` does.
+/// a * b mod p: the schoolbook product, the high half folded down times 38,
+/// then carried twice.
 func fe_mul(List[int64] a, List[int64] b) -> List[int64] {
     List[int64] t = list_new()
     int32 k = 0
@@ -248,7 +249,7 @@ func fe_mul(List[int64] a, List[int64] b) -> List[int64] {
     return fe_carry(fe_carry(o))
 }
 
-/// TODO: what `fe_sq` does.
+/// a squared.
 func fe_sq(List[int64] a) -> List[int64] {
     return fe_mul(a, a)
 }
@@ -312,7 +313,7 @@ func fe_pack(List[int64] n) -> List[int32] {
     return out
 }
 
-/// TODO: what `fe_unpack` does.
+/// A field element from 32 little-endian bytes, ignoring the top bit.
 func fe_unpack(List[int32] b) -> List[int64] {
     List[int64] o = list_new()
     int64 i = 0
@@ -324,7 +325,8 @@ func fe_unpack(List[int32] b) -> List[int64] {
     return o
 }
 
-/// TODO: what `bytes_eq` does.
+/// Whether two byte buffers are equal (not constant-time: verification handles
+/// public data only).
 func bytes_eq(List[int32] a, List[int32] b) -> bool {
     if (a.len() != b.len()) {
         return false
@@ -339,12 +341,12 @@ func bytes_eq(List[int32] a, List[int32] b) -> bool {
     return true
 }
 
-/// TODO: what `fe_eq` does.
+/// Whether two field elements are equal once fully reduced.
 func fe_eq(List[int64] a, List[int64] b) -> bool {
     return bytes_eq(fe_pack(a), fe_pack(b))
 }
 
-/// TODO: what `fe_parity` does.
+/// The low bit of the fully reduced element (the sign bit of an x coordinate).
 func fe_parity(List[int64] a) -> int32 {
     return fe_pack(a).get(0) & 1
 }
@@ -352,7 +354,7 @@ func fe_parity(List[int64] a) -> int32 {
 // --- points: (X, Y, Z, T) with x = X/Z, y = Y/Z, xy = T/Z -------------------
 // A point is a flat List[int64] of 64 limbs: X = 0..15, Y = 16..31, ...
 
-/// TODO: what `pt_coord` does.
+/// Coordinate `k` of point `p` (0 = X, 1 = Y, 2 = Z, 3 = T), as 16 limbs.
 func pt_coord(List[int64] p, int64 k) -> List[int64] {
     List[int64] o = list_new()
     int64 i = 0
@@ -363,7 +365,7 @@ func pt_coord(List[int64] p, int64 k) -> List[int64] {
     return o
 }
 
-/// TODO: what `pt_make` does.
+/// The point (X, Y, Z, T) as one flat list of 64 limbs.
 func pt_make(List[int64] x, List[int64] y, List[int64] z, List[int64] t) -> List[int64] {
     List[int64] p = list_new()
     for (v in x) {
@@ -381,7 +383,8 @@ func pt_make(List[int64] x, List[int64] y, List[int64] z, List[int64] t) -> List
     return p
 }
 
-/// TODO: what `pt_add` does.
+/// p + q on the curve, in extended coordinates (the unified addition formula,
+/// so p = q works too).
 func pt_add(List[int64] p, List[int64] q) -> List[int64] {
     List[int64] px = pt_coord(p, 0)
     List[int64] py = pt_coord(p, 1)
@@ -432,7 +435,7 @@ func pt_scalarmult(List[int64] q0, List[int32] s) -> List[int64] {
     return p
 }
 
-/// TODO: what `pt_base` does.
+/// The base point B in extended coordinates.
 func pt_base() -> List[int64] {
     return pt_make(fe_base_x(), fe_base_y(), fe_one(), fe_mul(fe_base_x(), fe_base_y()))
 }
@@ -528,7 +531,7 @@ func below_l(List[int32] s) -> bool {
     return false
 }
 
-/// TODO: what `slice_bytes` does.
+/// The bytes `b[from..to)`.
 func slice_bytes(List[int32] b, int64 from, int64 to) -> List[int32] {
     List[int32] o = list_new()
     int64 i = from

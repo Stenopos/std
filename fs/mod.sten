@@ -9,14 +9,17 @@
 ///   write_atomic(path, text)                      // never a half-written file
 ///   append(log, line + "\n")                      // one write, never rewrites
 ///   mkdir_all(dir, 0o700)
-///   rename(a, b); remove(path); remove_all(dir); chmod(path, 0o600)
+///   rename(a, b)
+///   remove(path)
+///   remove_all(dir)
+///   chmod(path, 0o600)
 ///   str tmp = temp_dir("backup")                  // mode 0700
 ///   int32 old = set_umask(0o077)
 ///
 /// A failure throws, naming the operation, the path and the system's reason:
 /// `read /etc/shadow: permission denied`, `mkdir_all /data/x: no space left
-/// on device`. A missing file is not a failure for `read` (null) and
-/// `remove_all` (nothing to do), only for the rest.
+/// on device`. A missing file is not a failure for `read` (null), `exists`
+/// (false) and `remove_all` (nothing to do), only for the rest.
 module std.fs
 
 import std.convert.{parse_int32, parse_int64}
@@ -32,7 +35,7 @@ pub struct FileInfo {
     pub bool is_link
 }
 
-/// TODO: what `fail_on` does.
+/// Throw `<op> <path>: <the system's reason>`.
 @cap(File)
 func fail_on(str op, str path) -> void {
     throw(op + " " + path + ": " + fs_error())

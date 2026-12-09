@@ -1,10 +1,10 @@
 /// Stenopos standard library — random module
 /// A seeded, deterministic pseudo-random number generator. Pure Stenopos, no FFI.
 ///
-/// DESIGN: value semantics.
-/// Structs (and their fields) are deep-copied on assignment and by-value pass,
-/// so an RNG object cannot carry mutable state across calls. Instead the state
-/// is a plain `int64` that the caller threads by hand:
+/// DESIGN: the state is a plain `int64` that the caller threads by hand. This
+/// is a choice, not a limit of the language (a struct parameter or a method's
+/// `this` can be changed in place); it keeps every function pure and a saved
+/// state trivially copyable:
 ///
 ///     int64 s = rng_seed(42)      // normalize a seed into a start state
 ///     s = rng_next(s)             // advance; keep the returned value
@@ -22,11 +22,11 @@
 /// SECURITY: this is a *statistical* generator for simulations, tests, sampling,
 /// and games. It is fully predictable from its state and is NOT cryptographically
 /// secure — never use it for keys, tokens, nonces, or anything an attacker must
-/// not guess. Use a dedicated CSPRNG for those.
+/// not guess. Use `std.crypto.random` (the OS's CSPRNG) for those.
 module std.random
 
 // ---------------------------------------------------------------------------
-// Internal constants (functions, since the language has no module constants)
+// Constants (functions, kept from before module-level `pub const` existed)
 // ---------------------------------------------------------------------------
 
 /// The prime modulus 2^31 - 1 the generator runs on. State is in [1, modulus-1].

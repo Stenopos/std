@@ -43,7 +43,7 @@ pub func pinned(str sha256) -> TlsOptions {
     return TlsOptions { verify: false, ca_file: "", pin_sha256: sha256 }
 }
 
-/// TODO: what `target` does.
+/// `host:port` for messages, with an IPv6 address in brackets.
 func target(str host, int32 port) -> str {
     if (host.index_of(":") >= 0) {
         return "[" + host + "]:{port}"
@@ -51,7 +51,9 @@ func target(str host, int32 port) -> str {
     return host + ":{port}"
 }
 
-/// TODO: what `open` does.
+/// Connect and check the server as `opts` says (`ms` > 0 bounds the connect);
+/// throws when neither a verify nor a pin is asked for, or when the connection
+/// or the check fails.
 @cap(Network)
 func open(str host, int32 port, TlsOptions opts, int32 ms) -> TlsConn {
     int32 v = 0
