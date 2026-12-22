@@ -14,21 +14,19 @@ func expect(bool cond, str name) -> int32 {
     return 1
 }
 
-/// The message execute throws, or "exit 127" when the program "ran" and
-/// exited 127: under valgrind (and with some C libraries) posix_spawn can't
-/// report that the program wasn't found, so the child exits 127, the shell's
-/// "command not found" status.
+/// The message execute throws, or "exit <code>" when the program ran.
+/// "exit 127" counts as not found: under valgrind (and with some C
+/// libraries) posix_spawn can't report that the program wasn't found, so the
+/// child exits 127, the shell's "command not found" status.
 @cap(Process)
 func error_of_exec(List[str] argv) -> str {
     try {
         Output o = execute(argv)
-        if (o.code == 127) {
-            return "exit 127"
-        }
+        // Any other status is a failure that names what happened.
+        return "exit {o.code}"
     } catch (str e) {
         return e
     }
-    return ""
 }
 
 /// Check execute and execute_with (arguments, streams, environment, directory,
