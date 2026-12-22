@@ -1,7 +1,7 @@
 /// Tests for std.hash: FNV-1a, djb2, CRC-32 and MD5 against known values.
 module std.hash.tests
 
-import std.hash.{fnv1a_32_str, fnv1a_32_bytes, djb2_str, crc32_str, crc32_bytes, md5_hex}
+import std.hash.{fnv1a_32_str, fnv1a_32_bytes, djb2_str, crc32_str, crc32_bytes, md5_hex, md5, md5_digest_hex}
 
 /// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
@@ -78,6 +78,7 @@ func test_md5() -> int32 {
     fails += expect(md5_hex("message digest") == "f96b697d7cb7938d525a2f31aaf161d0", "md5 message digest")
     fails += expect(md5_hex("abcdefghijklmnopqrstuvwxyz") == "c3fcd3d76192e4007dfb496cca67e13b", "md5 alphabet")
     fails += expect(md5_hex("12345678901234567890123456789012345678901234567890123456789012345678901234567890") == "57edf4a22be3c955ac49da2e2107b67a", "md5 80 digits (two blocks)")
+    fails += expect(md5_digest_hex(md5("abc")) == "900150983cd24fb0d6963f7d28e17f72", "md5_digest_hex of md5 is md5_hex")
     return fails
 }
 

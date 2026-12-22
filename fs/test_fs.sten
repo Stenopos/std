@@ -3,7 +3,7 @@
 module std.fs.tests
 
 // std.fs in a private temporary directory, removed at the end.
-import std.fs.{FileInfo, read, write_atomic, write_atomic_mode, list_dir, stat, exists, mkdir_all, rename, remove, remove_all, chmod, temp_dir, set_umask}
+import std.fs.{FileInfo, read, write_atomic, append, write_atomic_mode, list_dir, stat, exists, mkdir_all, rename, remove, remove_all, chmod, temp_dir, set_umask}
 
 /// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
@@ -91,6 +91,10 @@ func main() -> void {
     fails += expect(stat(d + "/a/n.txt").mode == 0o640, "chmod sets the mode")
     fails += expect(error_of_remove(d + "/a") == "remove " + d + "/a: directory not empty", "remove of a non-empty directory throws")
     fails += expect(error_of_read(d + "/a") == "read " + d + "/a: is a directory", "read of a directory throws")
+    append(d + "/log.txt", "one\n")
+    append(d + "/log.txt", "two\n")
+    fails += expect((read(d + "/log.txt") ?? "") == "one\ntwo\n", "append creates the file, then adds to its end")
+    remove(d + "/log.txt")
     remove(d + "/a/n.txt")
     fails += expect(!exists(d + "/a/n.txt"), "remove deletes a file")
     remove_all(d)

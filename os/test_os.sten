@@ -6,7 +6,7 @@
 module std.os.tests
 
 import std.testing.{expect, expect_eq, report}
-import std.os.{run, run_ok, argc, arg_at, args, has_flag}
+import std.os.{run, run_ok, argc, arg_at, args, has_flag, program_name}
 
 /// Check run, run_ok and the argv helpers, and return `report(fails)`.
 @cap(Process)
@@ -24,6 +24,7 @@ func main() -> int32 {
 
     // Out-of-range args return "" rather than aborting.
     fails += expect(arg_at(0 - 1) == "", "arg_at(-1) is empty")
+    fails += expect(program_name() == arg_at(0) && program_name() != "", "program_name is argv[0]")
     fails += expect(arg_at(100000) == "", "arg_at(huge) is empty")
 
     // With no extra arguments, args() is empty and no flag is present.

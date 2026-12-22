@@ -5,7 +5,7 @@
 module std.crypto.sha_tests
 
 import std.crypto.sha1.{sha1, sha1_str}
-import std.crypto.sha256.{sha256, sha256_str}
+import std.crypto.sha256.{sha256, sha256_str, sha256_init, sha256_block, sha256_finish}
 import std.crypto.sha512.{sha512, sha512_str}
 import std.hex.{hex_encode}
 
@@ -29,6 +29,28 @@ func msg(int32 n) -> List[int32] {
         i = i + 1
     }
     return b
+}
+
+/// SHA-256 fed a block at a time (sha256_init, sha256_block for the first
+/// `blocks` 64-byte blocks, sha256_finish for the rest) must give the same
+/// digest as sha256 of the whole message: what PBKDF2 and HMAC rely on.
+func expect_streamed(int32 n, int32 blocks) -> int32 {
+    List[int32] whole = msg(n)
+    List[uint32] state = sha256_init()
+    int64 off = 0
+    int32 k = 0
+    while (k < blocks) {
+        sha256_block(state, whole, off)
+        off = off + 64
+        k = k + 1
+    }
+    List[int32] rest = list_new()
+    int64 i = off
+    while (i < whole.len()) {
+        rest.push(whole.get(i))
+        i = i + 1
+    }
+    return expect_hex(sha256_finish(state, rest, off), hex_encode(sha256(msg(n))), "sha256 streamed: {n} bytes, {blocks} block(s) first")
 }
 
 /// Check SHA-1, SHA-256 and SHA-512 digests against known values at many
@@ -84,6 +106,12 @@ func main() -> void {
     fails += expect_hex(sha1(msg(119)), "562ecf8a430f8e1056e3619bae33628e9a1d0a4e", "sha1 119 bytes")
     fails += expect_hex(sha1(msg(120)), "353f6d2bf0e91aa91b74a2e0b3f297510f7d825f", "sha1 120 bytes")
     fails += expect_hex(sha1(msg(1000)), "414475341017ec91703435a6f290324818f983e9", "sha1 1000 bytes")
+    fails += expect_streamed(0, 0)
+    fails += expect_streamed(64, 1)
+    fails += expect_streamed(65, 1)
+    fails += expect_streamed(200, 2)
+    fails += expect_streamed(1000, 15)
+    fails += expect_streamed(1000, 3)
     if (fails > 0) {
         fail("FAIL: {fails} check(s) failed")
     }

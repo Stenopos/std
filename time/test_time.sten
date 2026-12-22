@@ -2,7 +2,7 @@
 module std.time.tests
 
 import std.time.{
-    unix, unix_ms, mono_ns, mono_ms, sleep_ms, utc, local, at_offset, from_utc,
+    unix, unix_ms, unix_ns, mono_ns, mono_ms, sleep_ms, utc, local, at_offset, from_utc,
     format, format_utc, format_local, rfc3339, rfc3339_local, floor_div,
     days_from_civil, civil_from_days, is_leap, DateTime
 }
@@ -100,6 +100,7 @@ func test_clocks() -> int32 {
     int64 u = unix()
     fails += expect(u > 1767225600, "unix() is after 2026-01-01")
     fails += expect(unix_ms() / 1000 - u <= 1, "unix_ms agrees with unix")
+    fails += expect(unix_ns() / 1000000000 - u <= 1, "unix_ns agrees with unix")
     fails += expect(mono_ms() >= a / 1000000, "mono_ms is the same clock as mono_ns")
     // Local time is UTC shifted by the zone's offset at that moment.
     DateTime l = local(u)
