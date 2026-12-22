@@ -67,6 +67,7 @@ All of them print `PASS` on a green tree.
 
 ## A taste
 
+<!-- given: int32 v = 150 -->
 ```stenopos
 import std.string.{split, join, trim, to_upper}
 import std.math.{sqrt, gcd, clamp}
@@ -124,9 +125,13 @@ turned out to be reserved by the compiler, hence `repeat_str`.)
 ## Writing a Linux kernel module
 
 The `kernel` module wraps the C kernel ABI (it does not reimplement the
-kernel). Import the pieces you need instead of re-declaring externs:
+kernel). It is a design, not yet a working library: a module's `extern`
+functions (`register_chrdev`) can't be imported yet, and a module needs a
+`static` struct (`FileOperations`), which the compiler doesn't take yet.
+The intended use:
 
 ```stenopos
+// docs-snippet: skip (the bindings don't compile yet, see above)
 import kernel.printk.{pr_info}
 import kernel.uaccess.{copy_to_user_ok}
 import kernel.chrdev.{FileOperations, register_chrdev}
@@ -145,9 +150,10 @@ pub func hello_exit() -> void {
 }
 ```
 
-See `examples/showcase/kernel_module.sten` for a complete character device.
-Building a real `.ko` needs freestanding kernel-ABI codegen + Kbuild (roadmap
-Phase 18); the bindings define the intended surface today.
+`examples/showcase/kernel_module.sten` sketches a complete character
+device. Building a real `.ko` needs freestanding kernel-ABI codegen and
+Kbuild (roadmap Phase 18), importable externs and struct statics; the
+bindings define the intended surface today.
 
 ## Contributing
 
