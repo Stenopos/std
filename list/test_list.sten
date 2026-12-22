@@ -5,7 +5,7 @@
 module std.list.tests
 
 import std.list.{is_empty, first, last, contains, index_of, count}
-import std.list.{copy, concat, fill, reverse, take, drop}
+import std.list.{copy, concat, fill, reverse, take, drop, permutations, combinations}
 
 /// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
@@ -119,9 +119,26 @@ func test_building() -> int32 {
 
 /// Run every check; print PASS, or fail the program with the number that
 /// failed.
+/// Orderings and choices (ADR-0082 S7).
+func test_combinatorics() -> int32 {
+    int32 fails = 0
+    List[int64] xs = [1, 2, 3]
+    List[List[int64]] ps = permutations(xs)
+    fails += expect(ps.len() == 6, "permutations of 3: 6")
+    fails += expect(ps.get(0).get(0) == 1 && ps.get(0).get(2) == 3 && ps.get(1).get(1) == 3 && ps.get(5).get(0) == 3 && ps.get(5).get(2) == 1, "permutations in order: 123 first, 132 next, 321 last")
+    List[int64] none = list_new()
+    fails += expect(permutations(none).len() == 1, "one ordering of nothing")
+    List[str] names = ["a", "b", "c", "d"]
+    List[List[str]] cs = combinations(names, 2)
+    fails += expect(cs.len() == 6 && cs.get(0).get(0) == "a" && cs.get(0).get(1) == "b" && cs.get(5).get(0) == "c" && cs.get(5).get(1) == "d", "combinations of 4 choose 2, in order")
+    fails += expect(combinations(names, 0).len() == 1 && combinations(names, 5).len() == 0 && combinations(names, 4).len() == 1, "choosing none, too many, all")
+    return fails
+}
+
 func main() -> void {
     int32 fails = 0
     println("std.list tests:")
+    fails += test_combinatorics()
     fails += test_inspecting()
     fails += test_searching()
     fails += test_building()

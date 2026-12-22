@@ -2,6 +2,7 @@
 module std.time.tests
 
 import std.time.{
+    Stopwatch, stopwatch, show_duration,
     unix, unix_ms, unix_ns, mono_ns, mono_ms, sleep_ms, utc, local, at_offset, from_utc,
     format, format_utc, format_local, rfc3339, rfc3339_local, floor_div,
     days_from_civil, civil_from_days, is_leap, DateTime
@@ -101,6 +102,13 @@ func test_clocks() -> int32 {
     fails += expect(u > 1767225600, "unix() is after 2026-01-01")
     fails += expect(unix_ms() / 1000 - u <= 1, "unix_ms agrees with unix")
     fails += expect(unix_ns() / 1000000000 - u <= 1, "unix_ns agrees with unix")
+    Stopwatch sw = stopwatch()
+    sleep_ms(20)
+    int64 lap = sw.lap_ns()
+    fails += expect(lap >= 20000000 && sw.elapsed_ns() >= lap && sw.elapsed_ms() >= 20, "a stopwatch's lap and elapsed time")
+    fails += expect(sw.lap_ns() < lap, "a new lap starts at the last one")
+    fails += expect(show_duration(850) == "850 ns" && show_duration(12345) == "12.345 µs" && show_duration(4560000) == "4.560 ms", "show_duration: ns, µs, ms")
+    fails += expect(show_duration(1234000000) == "1.234 s" && show_duration(123400000000) == "2 min 3.400 s" && show_duration(0 - 5) == "-5 ns", "show_duration: s, min, negative")
     fails += expect(mono_ms() >= a / 1000000, "mono_ms is the same clock as mono_ns")
     // Local time is UTC shifted by the zone's offset at that moment.
     DateTime l = local(u)

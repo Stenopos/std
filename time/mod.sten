@@ -292,3 +292,70 @@ pub func rfc3339_local(int64 t) -> str {
     DateTime dt = local(t)
     return format(dt, "%Y-%m-%dT%H:%M:%S") + offset_text(dt.offset, true)
 }
+
+/// A stopwatch on the monotonic clock: how long a part of a program took.
+///
+///     Stopwatch sw = stopwatch()
+///     int64 part1 = solve(input)
+///     println("Part 1: {part1} ({show_duration(sw.lap_ns())})")
+pub struct Stopwatch {
+    int64 started
+    int64 lapped
+
+    /// Nanoseconds since the last lap (or the start), starting a new lap.
+    pub func lap_ns() -> int64 {
+        int64 now = mono_ns()
+        int64 d = now - this.lapped
+        this.lapped = now
+        return d
+    }
+
+    /// Nanoseconds since the stopwatch started.
+    pub func elapsed_ns() -> int64 {
+        return mono_ns() - this.started
+    }
+
+    /// Milliseconds since the stopwatch started.
+    pub func elapsed_ms() -> int64 {
+        return (mono_ns() - this.started) / 1000000
+    }
+}
+
+/// A stopwatch started now.
+pub func stopwatch() -> Stopwatch {
+    int64 now = mono_ns()
+    return Stopwatch { started: now, lapped: now }
+}
+
+// `n` (0..999) as three digits.
+func three(int64 n) -> str {
+    if (n < 10) {
+        return "00{n}"
+    }
+    if (n < 100) {
+        return "0{n}"
+    }
+    return "{n}"
+}
+
+/// A duration in nanoseconds for people: `850 ns`, `12.345 µs`, `4.560 ms`,
+/// `1.234 s`, `2 min 3.400 s`.
+pub func show_duration(int64 ns) -> str {
+    if (ns < 0) {
+        return "-" + show_duration(0 - ns)
+    }
+    if (ns < 1000) {
+        return "{ns} ns"
+    }
+    if (ns < 1000000) {
+        return "{ns / 1000}." + three(ns % 1000) + " µs"
+    }
+    if (ns < 1000000000) {
+        return "{ns / 1000000}." + three((ns / 1000) % 1000) + " ms"
+    }
+    int64 ms = ns / 1000000
+    if (ms < 60000) {
+        return "{ms / 1000}." + three(ms % 1000) + " s"
+    }
+    return "{ms / 60000} min {(ms / 1000) % 60}." + three(ms % 1000) + " s"
+}
