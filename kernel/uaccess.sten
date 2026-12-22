@@ -11,10 +11,10 @@
 module kernel.uaccess
 
 // Copy `n` bytes from kernel `from` to user `to`. Returns bytes NOT copied.
-extern "C" func copy_to_user(ptr[uint8] to, ptr[uint8] from, uint64 n) -> uint64
+pub extern "C" func copy_to_user(ptr[uint8] to, ptr[uint8] from, uint64 n) -> uint64
 
 // Copy `n` bytes from user `from` to kernel `to`. Returns bytes NOT copied.
-extern "C" func copy_from_user(ptr[uint8] to, ptr[uint8] from, uint64 n) -> uint64
+pub extern "C" func copy_from_user(ptr[uint8] to, ptr[uint8] from, uint64 n) -> uint64
 
 /// True if the whole buffer copied to user space successfully.
 pub func copy_to_user_ok(ptr[uint8] to, ptr[uint8] from, uint64 n) -> bool {

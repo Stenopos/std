@@ -125,13 +125,12 @@ turned out to be reserved by the compiler, hence `repeat_str`.)
 ## Writing a Linux kernel module
 
 The `kernel` module wraps the C kernel ABI (it does not reimplement the
-kernel). It is a design, not yet a working library: a module's `extern`
-functions (`register_chrdev`) can't be imported yet, and a module needs a
-`static` struct (`FileOperations`), which the compiler doesn't take yet.
-The intended use:
+kernel). It is a design, not yet a working library: the bindings import
+and type-check (`register_chrdev` is a `pub extern "C"`), but a module
+needs a `static` struct (`FileOperations`), which the compiler doesn't
+take yet, and the compiler can't yet build a `.ko`. The intended use:
 
 ```stenopos
-// docs-snippet: skip (the bindings don't compile yet, see above)
 import kernel.printk.{pr_info}
 import kernel.uaccess.{copy_to_user_ok}
 import kernel.chrdev.{FileOperations, register_chrdev}
@@ -152,8 +151,8 @@ pub func hello_exit() -> void {
 
 `examples/showcase/kernel_module.sten` sketches a complete character
 device. Building a real `.ko` needs freestanding kernel-ABI codegen and
-Kbuild (roadmap Phase 18), importable externs and struct statics; the
-bindings define the intended surface today.
+Kbuild (roadmap Phase 18) and struct statics; the bindings define the
+intended surface today.
 
 ## Contributing
 

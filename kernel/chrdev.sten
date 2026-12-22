@@ -34,7 +34,7 @@ pub struct FileOperations {
 // Register a character device. Pass major = 0 to let the kernel allocate a
 // free major number; the return value is then the assigned major (>= 0), or a
 // negative errno on failure.
-extern "C" func register_chrdev(uint32 major, str name, ptr[FileOperations] fops) -> int32
+pub extern "C" func register_chrdev(uint32 major, str name, ptr[FileOperations] fops) -> int32
 
 // Release a character device registered with register_chrdev.
-extern "C" func unregister_chrdev(uint32 major, str name) -> void
+pub extern "C" func unregister_chrdev(uint32 major, str name) -> void
