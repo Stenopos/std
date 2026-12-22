@@ -4,7 +4,7 @@ module std.convert.tests
 
 import std.testing.{expect, expect_eq, report}
 import std.convert.{int_to_str, int64_to_str, float_to_str, bool_to_str}
-import std.convert.{is_int, parse_int, str_to_int, parse_int64, parse_int32}
+import std.convert.{is_int, parse_int, str_to_int, parse_int64, parse_int32, parse_int_base}
 
 /// Check every conversion both ways, ranges and junk included, and return
 /// `report(fails)`.
@@ -64,5 +64,14 @@ func main() -> int32 {
     // round trip
     fails += expect_eq(parse_int(int_to_str(12345)), 12345, "int_to_str -> parse_int round trip")
 
+    // other bases (ADR-0082 S8)
+    fails += expect((parse_int_base("ff", 16) ?? 0) == 255, "parse_int_base hex")
+    fails += expect((parse_int_base("FF", 16) ?? 0) == 255, "parse_int_base upper case")
+    fails += expect((parse_int_base("-101", 2) ?? 0) == 0 - 5, "parse_int_base negative binary")
+    fails += expect((parse_int_base("zz", 36) ?? 0) == 1295, "parse_int_base base 36")
+    fails += expect(parse_int_base("102", 2) == null, "parse_int_base: a digit the base hasn't")
+    fails += expect(parse_int_base("", 10) == null && parse_int_base("-", 10) == null, "parse_int_base: nothing to read")
+    fails += expect(parse_int_base("8000000000000000", 16) == null, "parse_int_base: past int64")
+    fails += expect((parse_int_base("-8000000000000000", 16) ?? 0) == 0 - 9223372036854775807 - 1, "parse_int_base: the lowest int64")
     return report(fails)
 }

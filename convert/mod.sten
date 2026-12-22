@@ -153,3 +153,54 @@ func legacy_parse_int(str s) -> int32 {
 pub func str_to_int(str s) -> int32 {
     return legacy_parse_int(s)
 }
+
+/// `s` as an integer in `base` (2 to 36; digits 0-9 then a-z, either case),
+/// with an optional sign: `parse_int_base("ff", 16)` is 255,
+/// `parse_int_base("-101", 2)` is -5. Null for an empty string, a digit the
+/// base doesn't have, or a value outside int64.
+pub func parse_int_base(str s, int32 base) -> int64? {
+    if (base < 2 || base > 36) {
+        throw("parse_int_base: the base must be 2 to 36, not {base}")
+    }
+    int64 n = s.len()
+    int64 i = 0
+    bool neg = false
+    if (n > 0 && (s.byte_at(0) == '-' || s.byte_at(0) == '+')) {
+        neg = s.byte_at(0) == '-'
+        i = 1
+    }
+    if (i == n) {
+        return null
+    }
+    int64 lowest = -9223372036854775807 - 1
+    int64 b = base
+    int64 v = 0
+    while (i < n) {
+        int32 c = s.byte_at(i)
+        int64 d = 99
+        if (c >= '0' && c <= '9') {
+            d = c - '0'
+        } else if (c >= 'a' && c <= 'z') {
+            d = c - 'a' + 10
+        } else if (c >= 'A' && c <= 'Z') {
+            d = c - 'A' + 10
+        }
+        if (d >= b) {
+            return null
+        }
+        // Accumulated negative, as parse_int64 does, checked before a step
+        // could overflow.
+        if (v < (lowest + d) / b) {
+            return null
+        }
+        v = v * b - d
+        i = i + 1
+    }
+    if (neg) {
+        return v
+    }
+    if (v == lowest) {
+        return null
+    }
+    return 0 - v
+}

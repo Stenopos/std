@@ -340,3 +340,128 @@ pub func pad_right(str s, int64 width, str fill) -> str {
     }
     return parts.join()
 }
+
+/// The words of `s`: the pieces between runs of whitespace (space, tab,
+/// line breaks), with no empty pieces. `"  a  b\tc\n"` is `["a", "b", "c"]`.
+pub func split_whitespace(str s) -> List[str] {
+    List[str] out = list_new()
+    int64 n = s.len()
+    int64 i = 0
+    while (i < n) {
+        while (i < n && is_space(s.byte_at(i))) {
+            i += 1
+        }
+        int64 start = i
+        while (i < n && !is_space(s.byte_at(i))) {
+            i += 1
+        }
+        if (i > start) {
+            out.push(s.substring(start, i))
+        }
+    }
+    return out
+}
+
+/// `s` cut at the first `sep`: `[before, after]`, or `[s]` when `sep` isn't
+/// in it. `split_once("a=b=c", "=")` is `["a", "b=c"]`.
+pub func split_once(str s, str sep) -> List[str] {
+    int64 at = index_of(s, sep)
+    if (at < 0 || sep.len() == 0) {
+        return [s.substring(0, s.len())]
+    }
+    return [s.substring(0, at), s.substring(at + sep.len(), s.len())]
+}
+
+/// The lines of `s`: split at line breaks (`\n`, and a `\r` before one is
+/// dropped); a final line break doesn't make an empty last line.
+pub func lines(str s) -> List[str] {
+    List[str] out = list_new()
+    int64 n = s.len()
+    int64 start = 0
+    int64 i = 0
+    while (i < n) {
+        if (s.byte_at(i) == '\n') {
+            int64 end = i
+            if (end > start && s.byte_at(end - 1) == 13) {
+                end -= 1
+            }
+            out.push(s.substring(start, end))
+            start = i + 1
+        }
+        i += 1
+    }
+    if (start < n) {
+        int64 end = n
+        if (s.byte_at(end - 1) == 13) {
+            end -= 1
+        }
+        out.push(s.substring(start, end))
+    }
+    return out
+}
+
+/// `s` without any of the bytes in `chars` at either end:
+/// `trim_chars("xxhixx", "x")` is `"hi"`.
+pub func trim_chars(str s, str chars) -> str {
+    int64 a = 0
+    int64 b = s.len()
+    while (a < b && index_of(chars, s.substring(a, a + 1)) >= 0) {
+        a += 1
+    }
+    while (b > a && index_of(chars, s.substring(b - 1, b)) >= 0) {
+        b -= 1
+    }
+    return s.substring(a, b)
+}
+
+// The length in bytes of the UTF-8 character starting with byte `b`.
+func utf8_len(int32 b) -> int64 {
+    if (b < 128) {
+        return 1
+    }
+    if (b >= 240) {
+        return 4
+    }
+    if (b >= 224) {
+        return 3
+    }
+    if (b >= 192) {
+        return 2
+    }
+    return 1                          // a stray continuation byte: on its own
+}
+
+/// The characters of `s`, each a one-character `str` (UTF-8: `"é"` is one).
+pub func chars(str s) -> List[str] {
+    List[str] out = list_new()
+    int64 n = s.len()
+    int64 i = 0
+    while (i < n) {
+        int64 k = utf8_len(s.byte_at(i))
+        if (i + k > n) {
+            k = n - i
+        }
+        out.push(s.substring(i, i + k))
+        i += k
+    }
+    return out
+}
+
+/// `s` backwards, character by character (UTF-8 characters stay whole).
+pub func reverse_str(str s) -> str {
+    List[str] cs = chars(s)
+    List[str] out = list_new()
+    int64 i = cs.len() - 1
+    while (i >= 0) {
+        out.push(cs.get(i).clone())
+        i -= 1
+    }
+    return out.join()
+}
+
+/// The letter a character code stands for, as a one-character `str`:
+/// `letter('a')` is `"a"` (a character literal is a number, and prints as
+/// one). "" for a value that isn't a Unicode character.
+pub func letter(int32 c) -> str {
+    return from_code_point(c) ?? ""
+}

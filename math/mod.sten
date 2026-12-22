@@ -239,3 +239,70 @@ pub func sqrt(float64 x) -> float64 {
     }
     return guess
 }
+
+/// The number of 1 bits in `x` (its two's-complement bits for a negative).
+pub func popcount(int64 x) -> int32 {
+    uint64 v = cast[uint64](x)
+    int32 n = 0
+    while (v != 0) {
+        v = v & (v - 1)
+        n += 1
+    }
+    return n
+}
+
+/// `a` modulo `n` (n > 0), always in 0..n: `floor_mod(-7, 3)` is 2, where
+/// `-7 % 3` is -1. For going round a circle backwards.
+pub func floor_mod(int64 a, int64 n) -> int64 {
+    if (n <= 0) {
+        throw("floor_mod: the modulus must be positive, not {n}")
+    }
+    int64 r = a % n
+    if (r < 0) {
+        r += n
+    }
+    return r
+}
+
+// (a + b) % m for a and b in 0..m, without overflowing (m < 2^62 is enough).
+func add_mod(int64 a, int64 b, int64 m) -> int64 {
+    if (a >= m - b) {
+        return a - (m - b)
+    }
+    return a + b
+}
+
+/// `a * b % m` without overflowing int64, for any m up to 2^62 (a modulus
+/// near 10^14, as a puzzle's card shuffle has, overflows `a * b`). m > 0.
+pub func mul_mod(int64 a, int64 b, int64 m) -> int64 {
+    int64 x = floor_mod(a, m)
+    int64 y = floor_mod(b, m)
+    int64 r = 0
+    while (y > 0) {
+        if (y % 2 == 1) {
+            r = add_mod(r, x, m)
+        }
+        x = add_mod(x, x, m)
+        y = y / 2
+    }
+    return r
+}
+
+/// `base` to the power `exp`, modulo `m`, without overflowing (exp >= 0,
+/// m > 0). Modular inverses for a prime m: power_mod(a, m - 2, m).
+pub func power_mod(int64 base, int64 exp, int64 m) -> int64 {
+    if (exp < 0) {
+        throw("power_mod: the exponent must not be negative, not {exp}")
+    }
+    int64 result = floor_mod(1, m)
+    int64 b = floor_mod(base, m)
+    int64 e = exp
+    while (e > 0) {
+        if (e % 2 == 1) {
+            result = mul_mod(result, b, m)
+        }
+        b = mul_mod(b, b, m)
+        e = e / 2
+    }
+    return result
+}

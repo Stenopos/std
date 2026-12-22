@@ -8,6 +8,7 @@ import std.string.{is_empty, matches_at, starts_with, ends_with, index_of, conta
 import std.string.{last_index_of, replace}
 import std.string.{split, join, repeat_str, trim, trim_start, trim_end}
 import std.string.{to_upper, to_lower, pad_left, pad_right, from_code_point}
+import std.string.{split_whitespace, split_once, lines, trim_chars, chars, reverse_str, letter}
 
 /// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
@@ -145,9 +146,30 @@ func test_transformations() -> int32 {
 
 /// Run every check; print PASS, or fail the program with the number that
 /// failed.
+/// The helpers Advent of Code asked for (ADR-0082 S8, L18).
+func test_puzzle_helpers() -> int32 {
+    int32 fails = 0
+    List[str] w = split_whitespace("  a  b\tc\n")
+    fails += expect(w.len() == 3 && w.get(0) == "a" && w.get(1) == "b" && w.get(2) == "c", "split_whitespace skips empty pieces")
+    fails += expect(split_whitespace("   ").len() == 0, "split_whitespace of blanks is empty")
+    List[str] kv = split_once("a=b=c", "=")
+    fails += expect(kv.len() == 2 && kv.get(0) == "a" && kv.get(1) == "b=c", "split_once cuts at the first")
+    fails += expect(split_once("abc", "=").len() == 1, "split_once without the separator gives the whole")
+    List[str] ls = lines("one\r\ntwo\n\nfour\n")
+    fails += expect(ls.len() == 4 && ls.get(0) == "one" && ls.get(1) == "two" && ls.get(2) == "" && ls.get(3) == "four", "lines: CRLF, a blank line, no empty last line")
+    fails += expect(lines("").len() == 0 && lines("x").len() == 1, "lines of nothing, and of one line without a break")
+    fails += expect(trim_chars("xxhixx", "x") == "hi" && trim_chars("-+a+-", "+-") == "a" && trim_chars("xx", "x") == "", "trim_chars")
+    List[str] cs = chars("aé€😀")
+    fails += expect(cs.len() == 4 && cs.get(1) == "é" && cs.get(3) == "😀", "chars keeps UTF-8 characters whole")
+    fails += expect(reverse_str("abc") == "cba" && reverse_str("aé") == "éa" && reverse_str("") == "", "reverse_str by character")
+    fails += expect(letter('a') == "a" && letter(0x20AC) == "€" && letter(0 - 1) == "", "letter")
+    return fails
+}
+
 func main() -> void {
     int32 fails = 0
     println("std.string tests:")
+    fails += test_puzzle_helpers()
     fails += test_classification()
     fails += test_code_points()
     fails += test_queries()

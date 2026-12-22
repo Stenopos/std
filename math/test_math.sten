@@ -6,6 +6,7 @@ module std.math.tests
 import std.math.{pi, e, tau, abs_i32, abs_i64, abs_f64, sign_i32, sign_i64, sign_f64}
 import std.math.{min, max, clamp, is_even, is_odd, pow_int, gcd, lcm}
 import std.math.{floor, ceil, round, sqrt, isqrt}
+import std.math.{popcount, floor_mod, mul_mod, power_mod}
 
 /// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
@@ -135,9 +136,26 @@ func test_isqrt() -> int32 {
 
 /// Run every check; print PASS, or fail the program with the number that
 /// failed.
+/// Bits and modular arithmetic (ADR-0082 S5).
+func test_modular() -> int32 {
+    int32 fails = 0
+    fails += expect(popcount(0) == 0 && popcount(255) == 8 && popcount(0 - 1) == 64, "popcount")
+    fails += expect(floor_mod(0 - 7, 3) == 2 && floor_mod(7, 3) == 1 && floor_mod(0 - 9, 3) == 0, "floor_mod is never negative")
+    int64 m = 119315717514047
+    // (m - 1) * (m - 2) overflows int64; it is 2 modulo m.
+    fails += expect(mul_mod(m - 1, m - 2, m) == 2, "mul_mod without overflow")
+    fails += expect(mul_mod(0 - 3, 5, 7) == 6, "mul_mod of a negative")
+    fails += expect(power_mod(2, 10, 1000) == 24 && power_mod(5, 0, 7) == 1 && power_mod(3, 5, 1) == 0, "power_mod")
+    // A modular inverse by Fermat: 3 * 3^(p-2) = 1 (mod p) for a prime p.
+    int64 p = 1000000007
+    fails += expect(mul_mod(3, power_mod(3, p - 2, p), p) == 1, "power_mod gives an inverse modulo a prime")
+    return fails
+}
+
 func main() -> void {
     int32 fails = 0
     println("std.math tests:")
+    fails += test_modular()
     fails += test_constants()
     fails += test_abs_sign()
     fails += test_min_max_clamp()
