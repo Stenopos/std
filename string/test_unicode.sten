@@ -1,0 +1,96 @@
+/// Text that is not ASCII through std (ADR-0044 D4): a str is UTF-8 text,
+/// and cutting inside a character throws, so whatever std does to text must
+/// keep its characters whole. Run with:
+///   stenopos run std/string/test_unicode.sten
+module std.string.tests_unicode
+
+import std.string.{to_upper, to_lower, pad_left, pad_right, trim_chars, chars, reverse_str, split_whitespace, lines, replace, from_code_point, letter}
+import std.json.{Json, parse, serialize, json_str}
+import std.toml.{Toml, parse_toml, toml_key}
+import std.time.{from_utc, format_utc}
+import std.fmt.{with_thousands}
+import std.http.{Request, parse_request}
+
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}")
+    return 1
+}
+
+func test_string() -> int32 {
+    int32 fails = 0
+    str s = "Ça va, Zoë? 日本 ☕"
+    fails += expect(to_upper(s) == "ÇA VA, ZOë? 日本 ☕", "to_upper (ASCII letters) keeps other characters whole: " + to_upper(s))
+    fails += expect(to_lower(s) == "Ça va, zoë? 日本 ☕", "to_lower keeps other characters whole: " + to_lower(s))
+    fails += expect(pad_left("é", 6, "·") == "··é" && pad_left("é", 5, "·") == "·é", "pad_left with a two-byte fill, never past width: " + pad_left("é", 5, "·"))
+    fails += expect(pad_right("x", 4, "é") == "xé", "pad_right stops before width: " + pad_right("x", 4, "é"))
+    fails += expect(trim_chars("«oui»", "«»") == "oui", "trim_chars of characters, not bytes")
+    fails += expect(chars("añb").len() == 3, "chars: three characters")
+    fails += expect(reverse_str("añb") == "bña", "reverse_str keeps ñ whole")
+    fails += expect(split_whitespace(" é  ü ").len() == 2, "split_whitespace around non-ASCII")
+    fails += expect(lines("é\nü").get(1) == "ü", "lines of non-ASCII")
+    fails += expect(replace("café", "é", "e") == "cafe", "replace a character")
+    fails += expect((from_code_point(0x1F600) ?? "") == "😀", "from_code_point, four bytes")
+    fails += expect(letter(0xE9) == "é", "letter of é")
+    fails += expect(s.char_at(2) == "a" && s.char_at(0) == "Ç", "char_at is a whole character")
+    str why = ""
+    try {
+        discard s.substring(0, 1)
+    } catch (Utf8Error e) {
+        why = e.message.clone()
+    }
+    fails += expect(why.starts_with("substring: byte 1 is inside a character"), "substring inside Ç throws a Utf8Error: " + why)
+    return fails
+}
+
+func test_json() -> int32 {
+    int32 fails = 0
+    str doc = "\{\"name\": \"Zoë\", \"city\": \"\\u00e9t\\u00e9 \\ud83d\\ude00\", \"note\": \"日本\"\}"
+    Json v = parse(doc)
+    str out = serialize(v)
+    fails += expect(out.index_of("Zoë") >= 0 && out.index_of("été 😀") >= 0 && out.index_of("日本") >= 0, "json keeps characters whole: " + out)
+    fails += expect(serialize(json_str("ñ\"")) == "\"ñ\\\"\"", "json escapes around ñ")
+    return fails
+}
+
+func test_toml() -> int32 {
+    int32 fails = 0
+    str src = "titre = \"Été\"\n\"clé\" = \"日本\"\n"
+    Toml t = parse_toml(src)
+    fails += expect((t.get_str("titre") ?? "") == "Été", "toml string value")
+    fails += expect(toml_key("clé \"x\"") == "\"clé \\\"x\\\"\"", "toml_key quotes a key with é: " + toml_key("clé \"x\""))
+    str bad = parse_toml("x = 1 é\n").error
+    fails += expect(bad.index_of("é") >= 0, "a toml error names the character: " + bad)
+    str word = parse_toml("x = tru€\n").error
+    fails += expect(word != "", "toml: tru€ is refused, not cut: " + word)
+    str esc = parse_toml("x = \"\\é\"\n").error
+    fails += expect(esc.index_of("unknown escape '\\é'") >= 0, "toml: an unknown escape names its whole character: " + esc)
+    Request q = parse_request("GET /caf%C3%A9 HTTP/1.1\r\nX-Name: Zoë\r\n\r\n")
+    fails += expect(q.method == "GET", "http: a request with a UTF-8 header value parses")
+    return fails
+}
+
+func test_time_fmt() -> int32 {
+    int32 fails = 0
+    str when = format_utc(from_utc(2026, 12, 23, 9, 5, 0), "le %d·%m·%Y à %H h %M %q")
+    fails += expect(when == "le 23·12·2026 à 09 h 05 %q", "time format copies characters whole: " + when)
+    fails += expect(with_thousands(1234567) == "1,234,567", "with_thousands")
+    return fails
+}
+
+func main() -> void {
+    int32 fails = 0
+    println("std text (UTF-8) tests:")
+    fails += test_string()
+    fails += test_json()
+    fails += test_toml()
+    fails += test_time_fmt()
+    if (fails > 0) {
+        fail("FAIL: {fails} check(s) failed")
+    }
+    println("PASS: all std text checks passed")
+}

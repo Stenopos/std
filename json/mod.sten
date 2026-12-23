@@ -84,7 +84,9 @@ func escape(str s) -> str {
             // Any other control character: JSON allows none of them raw.
             parts.push("\\u00" + HEX.substring(cast[int64](c / 16), cast[int64](c / 16) + 1) + HEX.substring(cast[int64](c % 16), cast[int64](c % 16) + 1))
         } else {
-            parts.push(s.substring(i, i + 1))
+            str ch = s.char_at(i)                // a whole character (ADR-0044 D4)
+            i += ch.len() - 1
+            parts.push(ch)
         }
         i += 1
     }
@@ -302,8 +304,13 @@ func parse_string(str s, List[int32] pos) -> str {
             }
         } else {
             int32 p = pos.get(0)
-            parts.push(s.substring(cast[int64](p), cast[int64](p) + 1))
-            advance(pos)
+            str ch = s.char_at(cast[int64](p))   // a whole character (ADR-0044 D4)
+            int64 k = ch.len()
+            parts.push(ch)
+            while (k > 0) {
+                advance(pos)
+                k -= 1
+            }
         }
     }
     return parts.join()

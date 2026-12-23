@@ -70,19 +70,30 @@ pub func execute_with(List[str] argv, ExecOptions opts) -> Output {
     int64 nl = r.index_of("\n")
     List[str] head = r.substring(0, nl).split(" ")
     int64 olen = parse_int64(head.get(1)) ?? cast[int64](0)
-    str rest = r.substring(nl + 1, r.len())
+    // What a child writes is bytes; Output holds text (ADR-0044 D4).
+    bytes whole = bytes { raw: r.clone() }
+    bytes rest = whole.slice(nl + 1, r.len())
     return Output {
         code: parse_int32(head.get(0)) ?? (0 - 1),
-        stdout: rest.substring(0, olen),
-        stderr: rest.substring(olen, rest.len())
+        stdout: text_of(rest.slice(0, olen), "exec " + prog + ": its standard output"),
+        stderr: text_of(rest.slice(olen, rest.len()), "exec " + prog + ": its standard error")
     }
+}
+
+/// `b` as text, or a Utf8Error saying `what` is not.
+func text_of(bytes b, str what) -> str {
+    if (!b.is_text()) {
+        throw(error("Utf8Error", what + " is not UTF-8 text"))
+    }
+    return b.to_str()
 }
 
 /// This program's own environment, as KEY=VALUE entries: pass it (or part
 /// of it) to execute_with when a child should inherit it.
 @cap(Process)
 pub func environ() -> List[str] {
-    str all = os_environ()
+    bytes env = bytes { raw: os_environ() }
+    str all = text_of(env, "the environment")
     List[str] out = list_new()
     if (all == "") {
         return out

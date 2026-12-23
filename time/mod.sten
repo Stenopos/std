@@ -261,12 +261,14 @@ pub func format(DateTime dt, str fmt) -> str {
             } else if (d == '%') {
                 out = out + "%"
             } else {
-                out = out + fmt.substring(i, i + 2)
+                out = out + "%"                 // not a conversion: kept, and
+                i = i - 1                        // what follows is copied as text
             }
             i = i + 2
         } else {
-            out = out + fmt.substring(i, i + 1)
-            i = i + 1
+            str ch = fmt.char_at(i)              // a whole character (ADR-0044 D4)
+            out = out + ch
+            i = i + ch.len()
         }
     }
     return out

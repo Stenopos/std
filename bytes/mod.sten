@@ -166,10 +166,10 @@ pub func is_text(List[int32] buf) -> bool {
     return true
 }
 
-/// The string holding exactly the bytes in `buf` (each 0-255; a str is a byte
-/// string, so any byte round-trips). Throws on an element that is not a byte.
+/// The text the bytes in `buf` spell (each 0-255). A str is UTF-8 text
+/// (ADR-0044 D4): bytes that are not throw a Utf8Error. Throws on an
+/// element that is not a byte.
 pub func to_str(List[int32] buf) -> str {
-    List[str] parts = list_new()
     int64 n = buf.len()
     int64 i = 0
     while (i < n) {
@@ -177,10 +177,9 @@ pub func to_str(List[int32] buf) -> str {
         if (b < 0 || b > 255) {
             throw("bytes.to_str: {b} at index {i} is not a byte (0-255)")
         }
-        parts.push(str_from_byte(b))
         i += 1
     }
-    return parts.join()
+    return bytes_of(buf).to_str()
 }
 
 // ---------------------------------------------------------------------------

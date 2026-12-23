@@ -278,10 +278,12 @@ pub func to_upper(str s) -> str {
         if (is_lower(c)) {
             int64 k = c - 'a'
             parts.push(table.substring(k, k + 1))
+            i += 1
         } else {
-            parts.push(s.substring(i, i + 1))
+            str ch = s.char_at(i)                // a whole character (ADR-0044 D4)
+            i += ch.len()
+            parts.push(ch)
         }
-        i += 1
     }
     return parts.join()
 }
@@ -297,46 +299,50 @@ pub func to_lower(str s) -> str {
         if (is_upper(c)) {
             int64 k = c - 'A'
             parts.push(table.substring(k, k + 1))
+            i += 1
         } else {
-            parts.push(s.substring(i, i + 1))
+            str ch = s.char_at(i)                // a whole character (ADR-0044 D4)
+            i += ch.len()
+            parts.push(ch)
         }
-        i += 1
     }
     return parts.join()
 }
 
-/// Pad on the left with the first byte of `fill` until `s` is `width` bytes.
+/// Pad on the left with the first character of `fill` until `s` is `width`
+/// bytes (a fill character of several bytes stops before it would go past).
 /// Strings already at least `width` bytes come back unchanged.
 pub func pad_left(str s, int64 width, str fill) -> str {
     int64 n = s.len()
     if (n >= width || fill.len() == 0) {
         return s.substring(0, n)
     }
-    str f = fill.substring(0, 1)
+    str f = fill.char_at(0)
     List[str] parts = list_new()
     int64 i = n
-    while (i < width) {
+    while (i + f.len() <= width) {
         parts.push(f.clone())
-        i += 1
+        i += f.len()
     }
     parts.push(s)
     return parts.join()
 }
 
-/// Pad on the right with the first byte of `fill` until `s` is `width` bytes.
+/// Pad on the right with the first character of `fill` until `s` is `width`
+/// bytes (a fill character of several bytes stops before it would go past).
 /// Strings already at least `width` bytes come back unchanged.
 pub func pad_right(str s, int64 width, str fill) -> str {
     int64 n = s.len()
     if (n >= width || fill.len() == 0) {
         return s.substring(0, n)
     }
-    str f = fill.substring(0, 1)
+    str f = fill.char_at(0)
     List[str] parts = list_new()
     parts.push(s)
     int64 i = n
-    while (i < width) {
+    while (i + f.len() <= width) {
         parts.push(f.clone())
-        i += 1
+        i += f.len()
     }
     return parts.join()
 }
@@ -400,16 +406,29 @@ pub func lines(str s) -> List[str] {
     return out
 }
 
-/// `s` without any of the bytes in `chars` at either end:
-/// `trim_chars("xxhixx", "x")` is `"hi"`.
+/// `s` without any of the characters in `chars` at either end:
+/// `trim_chars("xxhixx", "x")` is `"hi"`, `trim_chars("«hi»", "«»")` `"hi"`.
 pub func trim_chars(str s, str chars) -> str {
     int64 a = 0
     int64 b = s.len()
-    while (a < b && index_of(chars, s.substring(a, a + 1)) >= 0) {
-        a += 1
+    bool more = true
+    while (more && a < b) {
+        str c = s.char_at(a)
+        more = index_of(chars, c) >= 0
+        if (more) {
+            a += c.len()
+        }
     }
-    while (b > a && index_of(chars, s.substring(b - 1, b)) >= 0) {
-        b -= 1
+    more = true
+    while (more && b > a) {
+        int64 j = b - 1
+        while (j > a && s.byte_at(j) >= 128 && s.byte_at(j) < 192) {
+            j -= 1                             // back to the character's start
+        }
+        more = index_of(chars, s.substring(j, b)) >= 0
+        if (more) {
+            b = j
+        }
     }
     return s.substring(a, b)
 }

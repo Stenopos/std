@@ -101,6 +101,10 @@ pub func list_dir(str dir) -> List[str] {
         List[str] none = list_new()
         return none
     }
+    bytes names = bytes { raw: all.clone() }
+    if (!names.is_text()) {
+        throw(error("Utf8Error", "list_dir " + dir + ": a name in it is not UTF-8 text"))
+    }
     return all.split("\n")
 }
 

@@ -171,10 +171,12 @@ pub func toml_key(str k) -> str {
     while (i < k.len()) {
         if (k.byte_at(i) == '"') {
             q = q + "\\\""
+            i += 1
         } else {
-            q = q + k.substring(i, i + 1)
+            str ch = k.char_at(i)                // a whole character (ADR-0044 D4)
+            q = q + ch
+            i += ch.len()
         }
-        i += 1
     }
     return q + "\""
 }
@@ -282,6 +284,22 @@ struct Reader {
     str table                            // the current [table] path
 
     /// The byte at the cursor, or -1 at the end of the input.
+    /// Does `w` (ASCII) come next? Compared byte by byte: a slice of the
+    /// next bytes could end inside a character (ADR-0044 D4).
+    func looking_at(str w) -> bool {
+        if (this.i + w.len() > this.s.len()) {
+            return false
+        }
+        int64 k = 0
+        while (k < w.len()) {
+            if (this.s.byte_at(this.i + k) != w.byte_at(k)) {
+                return false
+            }
+            k += 1
+        }
+        return true
+    }
+
     func peek() -> int32 {
         if (this.i < this.s.len()) {
             return this.s.byte_at(this.i)
@@ -366,7 +384,7 @@ struct Reader {
             this.i += 1
             this.line += 1
         } else if (c != -1) {
-            this.fail_at("expected the end of the line, found '" + this.s.substring(this.i, this.i + 1) + "'")
+            this.fail_at("expected the end of the line, found '" + this.s.char_at(this.i) + "'")
         }
     }
 
@@ -517,10 +535,10 @@ struct Reader {
             if (!this.failed()) {
                 this.add(path, TOML_STRING, v, 0)
             }
-        } else if (c == 't' && this.s.substring(this.i, this.i + 4) == "true") {
+        } else if (c == 't' && this.looking_at("true")) {
             this.i += 4
             this.add(path, TOML_BOOL, "true", 0)
-        } else if (c == 'f' && this.s.substring(this.i, this.i + 5) == "false") {
+        } else if (c == 'f' && this.looking_at("false")) {
             this.i += 5
             this.add(path, TOML_BOOL, "false", 0)
         } else if (c == '[') {
@@ -629,7 +647,7 @@ struct Reader {
             return
         }
         if (is_bare_char(this.peek())) {
-            this.fail_at("`" + this.s.substring(this.i, this.i + 1) + "` is not a digit of " + this.s.substring(start, start + 2))
+            this.fail_at("`" + this.s.char_at(this.i) + "` is not a digit of " + this.s.substring(start, start + 2))
             return
         }
         this.add(path, TOML_INT, "{v}", 0)
@@ -786,7 +804,7 @@ struct Reader {
             }
             return ch
         }
-        this.fail_at("unknown escape '\\" + this.s.substring(this.i - 1, this.i) + "'")
+        this.fail_at("unknown escape '\\" + this.s.char_at(this.i - 1) + "'")
         return ""
     }
 }
