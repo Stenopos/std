@@ -1,8 +1,8 @@
 /// Tests for std.fmt: radix conversion, padding and repetition, thousands
-/// separators.
+/// separators, fixed-point display of floats.
 module std.fmt.tests
 
-import std.fmt.{to_hex, to_binary, to_octal, repeat_str, pad_left, pad_right, zero_pad, with_thousands}
+import std.fmt.{to_hex, to_binary, to_octal, repeat_str, pad_left, pad_right, zero_pad, with_thousands, fixed}
 
 /// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
@@ -61,6 +61,28 @@ func test_thousands() -> int32 {
     return fails
 }
 
+/// fixed: rounding half away from zero on the shown digits, carries,
+/// leading and trailing zeros, signs, and NaN and the infinities.
+func test_fixed() -> int32 {
+    int32 fails = 0
+    fails += expect_str(fixed(2.675, 2), "2.68", "fixed 2.675 to 2 places")
+    fails += expect_str(fixed(3.14159, 3), "3.142", "fixed pi to 3 places")
+    fails += expect_str(fixed(1.0, 2), "1.00", "fixed pads zeros")
+    fails += expect_str(fixed(0.5, 0), "1", "fixed 0.5 to 0 places")
+    fails += expect_str(fixed(-1.5, 0), "-2", "fixed -1.5 away from zero")
+    fails += expect_str(fixed(9.996, 2), "10.00", "fixed carries into a new digit")
+    fails += expect_str(fixed(0.00012, 4), "0.0001", "fixed small value")
+    fails += expect_str(fixed(0.00005, 4), "0.0001", "fixed exponent form rounds up")
+    fails += expect_str(fixed(-0.001, 2), "0.00", "fixed rounds to zero without a sign")
+    fails += expect_str(fixed(123456.0, 1), "123456.0", "fixed integral value")
+    fails += expect_str(fixed(1500000.0, 0), "1500000", "fixed large value")
+    fails += expect_str(fixed(12.5, 0 - 1), "13", "fixed negative places")
+    float64 zero = 0.0
+    fails += expect_str(fixed(1.0 / zero, 2), "inf", "fixed infinity")
+    fails += expect_str(fixed(-1.0 / zero, 2), "-inf", "fixed negative infinity")
+    return fails
+}
+
 /// Run every check; print PASS, or fail the program with the number that
 /// failed.
 func main() -> void {
@@ -69,6 +91,7 @@ func main() -> void {
     fails += test_radix()
     fails += test_pad_repeat()
     fails += test_thousands()
+    fails += test_fixed()
     if (fails > 0) {
         fail("FAIL: {fails} check(s) failed")
     }

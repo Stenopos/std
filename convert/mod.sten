@@ -21,7 +21,8 @@ pub func int64_to_str(int64 n) -> str {
     return "{n}"
 }
 
-/// A float64 formatted with %g (the same format println uses).
+/// A float64 as `println` writes it: the shortest decimal that reads back to
+/// the same value. `std.fmt.fixed` rounds for display.
 pub func float_to_str(float64 x) -> str {
     return "{x}"
 }

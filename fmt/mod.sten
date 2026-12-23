@@ -121,3 +121,108 @@ pub func with_thousands(int64 n) -> str {
     }
     return out
 }
+
+/// `x` with exactly `places` digits after the point (places <= 0: none, and
+/// no point), for display. It rounds the digits `println` shows (the
+/// shortest decimal that reads back to `x`), half away from zero, so
+/// fixed(2.675, 2) is "2.68" and fixed(-1.5, 0) is "-2". A result that
+/// rounds to zero has no minus sign. NaN and the infinities come back as
+/// `println` writes them.
+pub func fixed(float64 x, int32 places) -> str {
+    str s = "{x}"
+    int64 n = s.len()
+    int64 i = 0
+    bool neg = false
+    if (n > 0 && s.byte_at(0) == '-') {
+        neg = true
+        i = 1
+    }
+    if (n == i || s.byte_at(i) < '0' || s.byte_at(i) > '9') {
+        return s
+    }
+    // The digits, and where the point falls among them.
+    List[int32] d = []
+    int64 point = 0 - 1
+    int64 exp = 0
+    while (i < n) {
+        int32 c = s.byte_at(i)
+        if (c == '.') {
+            point = d.len()
+        } else if (c == 'e') {
+            bool eneg = s.byte_at(i + 1) == '-'
+            int64 j = i + 2
+            while (j < n) {
+                exp = exp * 10 + cast[int64](s.byte_at(j) - '0')
+                j += 1
+            }
+            if (eneg) {
+                exp = 0 - exp
+            }
+            i = n
+        } else {
+            d.push(c - '0')
+        }
+        i += 1
+    }
+    if (point < 0) {
+        point = d.len()
+    }
+    point += exp
+    // At least one digit before the point and `places` after it.
+    List[int32] all = []
+    while (point < 1) {
+        all.push(0)
+        point += 1
+    }
+    for (v in d) {
+        all.push(v)
+    }
+    int64 keep = point
+    if (places > 0) {
+        keep = point + cast[int64](places)
+    }
+    while (all.len() < keep + 1) {
+        all.push(0)
+    }
+    if (all[keep] >= 5) {
+        int64 k = keep - 1
+        bool carry = true
+        while (carry && k >= 0) {
+            if (all[k] == 9) {
+                all[k] = 0
+                k -= 1
+            } else {
+                all[k] = all[k] + 1
+                carry = false
+            }
+        }
+        if (carry) {
+            all.insert(0, 1)
+            point += 1
+            keep += 1
+        }
+    }
+    str out = ""
+    bool zero = true
+    int64 q = 0
+    while (q < keep) {
+        if (q == point) {
+            out = out + "."
+        }
+        if (all[q] != 0) {
+            zero = false
+        }
+        out = out + "{all[q]}"
+        q += 1
+    }
+    // No leading zeros before the units digit.
+    int64 lead = 0
+    while (lead + 1 < point && out.byte_at(lead) == '0') {
+        lead += 1
+    }
+    out = out.substring(lead, out.len())
+    if (neg && !zero) {
+        return "-" + out
+    }
+    return out
+}
