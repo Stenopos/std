@@ -134,14 +134,14 @@ func exchange_tcp(Url u, ClientRequest q, str msg) -> Response {
     ResponseReader r = reader_for(q)
     Conn c = connect_timeout(u.host, u.port, q.timeout_ms)
     try {
-        discard send(c, msg)
+        discard send(c, msg.to_bytes())
         bool more = true
         while (more && !r.done()) {
-            str? got = recv_timeout(c, q.timeout_ms)
+            bytes? got = recv_timeout(c, q.timeout_ms)
             if (got == null) {
                 throw("http " + q.url + ": timed out after {q.timeout_ms} ms")
             }
-            if (got!! == "") {
+            if (got!!.len() == 0) {
                 more = false
             } else {
                 r.feed(got!!)
@@ -161,14 +161,14 @@ func exchange_tls(Url u, ClientRequest q, str msg) -> Response {
     ResponseReader r = reader_for(q)
     TlsConn c = secure.connect_timeout(u.host, u.port, q.tls, q.timeout_ms)
     try {
-        discard secure.send(c, msg)
+        discard secure.send(c, msg.to_bytes())
         bool more = true
         while (more && !r.done()) {
-            str? got = secure.recv_timeout(c, q.timeout_ms)
+            bytes? got = secure.recv_timeout(c, q.timeout_ms)
             if (got == null) {
                 throw("http " + q.url + ": timed out after {q.timeout_ms} ms")
             }
-            if (got!! == "") {
+            if (got!!.len() == 0) {
                 more = false
             } else {
                 r.feed(got!!)

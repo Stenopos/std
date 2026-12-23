@@ -41,10 +41,10 @@ written in Stenopos itself.
 | `logging` | Leveled logging (TRACE..FATAL) to the console or a file, with component tags | **Implemented + tested** |
 | `testing` | A tiny unit-test framework: expect / expect_eq / expect_true / expect_false / report | **Implemented + tested** |
 | `assert` | Runtime assertions built on `fail`: assert / assert_eq / assert_ne / assert_false / unreachable | **Implemented + tested** |
-| `fs` | Files and directories without a shell: `read` (null when missing), `write_atomic`, `list_dir`, `stat`, `exists`, `mkdir_all`, `rename`, `remove`, `remove_all`, `chmod`, `temp_dir`, `set_umask`; failures throw with the reason. Needs Syntagma rc.7 | **Implemented + tested** |
-| `net` | TCP by name, IPv4 or IPv6: `connect`, `connect_timeout`, `listen`, `listen_on`, `accept`, `recv`, `recv_timeout`, `send`, `poll`, `resolve`; failures throw with the reason. Needs Syntagma rc.7 | **Implemented + tested** |
-| `http` | HTTP/1.1 server (keep-alive, chunked, strict framing; size limits and whole-head/whole-body deadlines) and client (`std.http.client`: http and https, response size limits; a body cut short of its Content-Length or last chunk throws) | **Implemented + tested** |
-| `tls` | TLS 1.2/1.3 client connections over OpenSSL 3: `connect`, `connect_timeout` with `verified()` (system CAs and host name) or `pinned(sha256)`, `send`, `recv`, `recv_timeout`, `close`. Links OpenSSL into programs that import it | **Implemented + tested** |
+| `fs` | Files and directories without a shell: `read` (text, null when missing), `read_bytes` (any file, as `bytes`), `write_atomic`, `list_dir`, `stat`, `exists`, `mkdir_all`, `rename`, `remove`, `remove_all`, `chmod`, `temp_dir`, `set_umask`; failures throw with the reason. Needs Syntagma rc.7 | **Implemented + tested** |
+| `net` | TCP by name, IPv4 or IPv6: `connect`, `connect_timeout`, `listen`, `listen_on`, `accept`, `recv`, `recv_timeout`, `send` (what a connection carries is `bytes`), `poll`, `resolve`; failures throw with the reason. Needs Syntagma rc.7 | **Implemented + tested** |
+| `http` | HTTP/1.1 server (keep-alive, chunked, strict framing; size limits and whole-head/whole-body deadlines) and client (`std.http.client`: http and https, response size limits; a body cut short of its Content-Length or last chunk throws; a request or response is text, and one that is not UTF-8 is refused) | **Implemented + tested** |
+| `tls` | TLS 1.2/1.3 client connections over OpenSSL 3: `connect`, `connect_timeout` with `verified()` (system CAs and host name) or `pinned(sha256)`, `send`, `recv`, `recv_timeout` (all `bytes`), `close`. Links OpenSSL into programs that import it | **Implemented + tested** |
 | `kernel` | Linux kernel-module FFI bindings (printk, uaccess, chrdev, errno) | Designed |
 
 Every implemented module has a sibling test program (`<mod>/test_<mod>.sten`)

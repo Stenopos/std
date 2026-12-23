@@ -8,8 +8,8 @@
 ///
 ///   TlsConn c = connect("example.com", 443, verified())           // CAs + name
 ///   TlsConn u = connect("10.0.0.1", 443, pinned("5f:3a:..."))     // a self-signed
-///   discard send(c, "GET / HTTP/1.1\r\nHost: ...\r\n\r\n")       //   console
-///   str? got = recv_timeout(c, 5000)
+///   discard send(c, b"GET / HTTP/1.1\r\nHost: ...\r\n\r\n")      //   console
+///   bytes? got = recv_timeout(c, 5000)
 ///   close(c)
 ///
 /// The checks happen after the handshake and before anything is sent:
@@ -87,18 +87,18 @@ pub func connect_timeout(str host, int32 port, TlsOptions opts, int32 ms) -> Tls
 
 /// Write all of `data`. Returns its length. Throws on failure.
 @cap(Network)
-pub func send(TlsConn c, str data) -> int32 {
-    int32 n = tls_write(c.id, data)
+pub func send(TlsConn c, bytes data) -> int32 {
+    int32 n = tls_write(c.id, data.raw)
     if (n < 0) {
         throw(error("TlsError", "tls send: " + net_error()))
     }
     return n
 }
 
-/// Read what has arrived (up to 64 KiB), waiting for it. "" when the server
-/// has closed the connection. Throws on failure.
+/// Read what has arrived (up to 64 KiB), waiting for it. No bytes when the
+/// server has closed the connection. Throws on failure.
 @cap(Network)
-pub func recv(TlsConn c) -> str {
+pub func recv(TlsConn c) -> bytes {
     str got = tls_read(c.id, 0 - 1)
     if (got == "") {
         str why = net_error()
@@ -106,13 +106,13 @@ pub func recv(TlsConn c) -> str {
             throw(error("TlsError", "tls recv: " + why))
         }
     }
-    return got
+    return bytes { raw: got }
 }
 
 /// recv, waiting at most `ms` milliseconds: null when nothing arrived in
-/// time, "" when the server closed the connection.
+/// time, no bytes when the server closed the connection.
 @cap(Network)
-pub func recv_timeout(TlsConn c, int32 ms) -> str? {
+pub func recv_timeout(TlsConn c, int32 ms) -> bytes? {
     str got = tls_read(c.id, ms)
     if (got == "") {
         str why = net_error()
@@ -123,7 +123,7 @@ pub func recv_timeout(TlsConn c, int32 ms) -> str? {
             throw(error("TlsError", "tls recv: " + why))
         }
     }
-    return got
+    return bytes { raw: got }
 }
 
 /// Close the connection (telling the server first).

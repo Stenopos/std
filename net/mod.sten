@@ -6,14 +6,18 @@
 ///
 ///   Conn c = connect("mosquitto", 1883)              // a name, IPv4 or IPv6
 ///   Conn d = connect_timeout("10.0.0.9", 443, 5000)  // give up after 5 s
-///   str? got = recv_timeout(c, 30000)                // null: nothing within 30 s
+///   bytes? got = recv_timeout(c, 30000)              // null: nothing within 30 s
 ///   List[int32] ready = poll(conns, 1000)            // which have data
 ///
 /// A failure throws, with the operation, its target and the system's reason:
 /// `connect mosquitto:1883: connection refused`, `resolve nas.lan: name not
 /// found`, `connect 10.0.0.9:443: timed out after 5000 ms`. (Until rc.7 these
 /// returned a handle with `fd < 0`.) The end of a stream is not a failure:
-/// `recv` returns "".
+/// `recv` returns no bytes.
+///
+/// What a connection carries is bytes (ADR-0044 D4): `send(c, b"PING\r\n")`
+/// or `send(c, text.to_bytes())`, and `recv(c).to_str()` for text, which
+/// throws a Utf8Error if the peer sent something else.
 module std.net
 
 import std.convert.{parse_int32}
@@ -103,9 +107,9 @@ pub func accept(Listener l) -> Conn {
 }
 
 /// Read what has arrived (up to 64 KiB), waiting for at least one byte.
-/// "" when the peer has closed the connection. Throws on failure.
+/// No bytes when the peer has closed the connection. Throws on failure.
 @cap(Network)
-pub func recv(Conn c) -> str {
+pub func recv(Conn c) -> bytes {
     str got = tcp_read(c.fd)
     if (got == "") {
         str why = net_error()
@@ -113,13 +117,13 @@ pub func recv(Conn c) -> str {
             throw(error("NetError", "recv: " + why))
         }
     }
-    return got
+    return bytes { raw: got }
 }
 
 /// recv, waiting at most `ms` milliseconds: null when nothing arrived in
-/// time, "" when the peer closed the connection.
+/// time, no bytes when the peer closed the connection.
 @cap(Network)
-pub func recv_timeout(Conn c, int32 ms) -> str? {
+pub func recv_timeout(Conn c, int32 ms) -> bytes? {
     int32 r = tcp_wait(c.fd, ms)
     if (r < 0) {
         throw(error("NetError", "recv: " + net_error()))
@@ -133,8 +137,8 @@ pub func recv_timeout(Conn c, int32 ms) -> str? {
 /// Write all of `data`. Returns its length. Throws on failure, including a
 /// peer that has closed the connection (never a signal that ends the program).
 @cap(Network)
-pub func send(Conn c, str data) -> int32 {
-    int32 n = tcp_write(c.fd, data)
+pub func send(Conn c, bytes data) -> int32 {
+    int32 n = tcp_write(c.fd, data.raw)
     if (n < 0) {
         throw(error("NetError", "send: " + net_error()))
     }

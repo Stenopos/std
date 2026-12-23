@@ -42,18 +42,33 @@ func fail_on(str op, str path) -> void {
     throw(error("IoError", op + " " + path + ": " + fs_error()))
 }
 
-/// The contents of `path`, or null when it doesn't exist. Throws for any
-/// other failure (a directory, no permission...).
+/// The text in `path`, or null when it doesn't exist. Throws for any other
+/// failure (a directory, no permission...), and a Utf8Error for a file that
+/// is not UTF-8 text: read_bytes reads any file.
 @cap(File)
 pub func read(str path) -> str? {
-    str text = fs_read(path)
-    if (text == "" && fs_error() != "") {
+    bytes? raw = read_bytes(path)
+    if (raw == null) {
+        return null
+    }
+    if (!raw!!.is_text()) {
+        throw(error("Utf8Error", "read " + path + ": not UTF-8 text (read_bytes reads any file)"))
+    }
+    return raw!!.to_str()
+}
+
+/// The bytes in `path` (ADR-0044 D4), or null when it doesn't exist. Throws
+/// for any other failure (a directory, no permission...).
+@cap(File)
+pub func read_bytes(str path) -> bytes? {
+    str raw = fs_read(path)
+    if (raw == "" && fs_error() != "") {
         if (fs_missing() == 1) {
             return null
         }
         fail_on("read", path)
     }
-    return text
+    return bytes { raw: raw }
 }
 
 /// Write `text` to `path` so that a reader (or a crash) sees the old

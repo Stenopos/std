@@ -38,6 +38,7 @@ module std.http
 import std.net.{Conn, recv_timeout, send, close}
 import std.convert.{parse_int32, parse_int64}
 import std.time.{mono_ms}
+import std.error.{error, retold}
 
 // ---------------------------------------------------------------------------
 // Messages
@@ -361,7 +362,7 @@ func deadline_in(int32 ms) -> int64 {
 pub struct HttpConn {
     pub Conn conn
     pub Limits limits
-    str buf                       // received, not yet part of a request
+    bytes buf                     // received, not yet part of a request
     bool open                     // false once the client is done
     int64 deadline                // mono_ms() by which the head or body must be in, or 0
     str late                      // what missed the deadline, for the 408
@@ -379,10 +380,11 @@ pub struct HttpConn {
         // requests were pipelined, else when the first read brings some.
         this.deadline = 0
         this.late = "request headers"
-        if (this.buf != "") {
+        if (this.buf.len() > 0) {
             this.deadline = deadline_in(this.limits.head_timeout_ms)
         }
-        int64 end = this.buf.index_of("\r\n\r\n")
+        bytes blank = b"\r\n\r\n"
+        int64 end = this.buf.index_of(blank)
         while (end < 0) {
             if (this.buf.len() > this.limits.max_header_bytes) {
                 this.refuse(431, "request headers too large\n")
@@ -394,15 +396,19 @@ pub struct HttpConn {
             if (this.deadline == 0) {
                 this.deadline = deadline_in(this.limits.head_timeout_ms)
             }
-            end = this.buf.index_of("\r\n\r\n")
+            end = this.buf.index_of(blank)
         }
         this.deadline = 0
         if (end > this.limits.max_header_bytes) {
             this.refuse(431, "request headers too large\n")
             return null
         }
-        str head = this.buf.substring(0, end)
-        this.buf = this.buf.substring(end + 4, this.buf.len())
+        str? head_text = this.text_of(this.buf.slice(0, end), "the request headers")
+        if (head_text == null) {
+            return null
+        }
+        str head = head_text!!
+        this.buf = this.buf.slice(end + 4, this.buf.len())
         str bad = head_problem(head)
         if (bad != "") {
             this.refuse(400, bad + "\n")
@@ -460,8 +466,12 @@ pub struct HttpConn {
                     return null
                 }
             }
-            body = this.buf.substring(0, length)
-            this.buf = this.buf.substring(length, this.buf.len())
+            str? body_text = this.text_of(this.buf.slice(0, length), "the request body")
+            if (body_text == null) {
+                return null
+            }
+            body = body_text!!
+            this.buf = this.buf.slice(length, this.buf.len())
         }
         this.deadline = 0
         str target = first.get(1).clone()
@@ -516,7 +526,7 @@ pub struct HttpConn {
             out = out + "Connection: close\r\n"
         }
         try {
-            discard send(this.conn, out + "\r\n" + r.body)
+            discard send(this.conn, (out + "\r\n" + r.body).to_bytes())
         } catch (Error e) {
             this.open = false             // the client went away
         }
@@ -527,7 +537,8 @@ pub struct HttpConn {
     /// longer than `limit`.
     @cap(Network)
     func line(int64 limit) -> str? {
-        int64 eol = this.buf.index_of("\r\n")
+        bytes crlf = b"\r\n"
+        int64 eol = this.buf.index_of(crlf)
         while (eol < 0) {
             if (this.buf.len() > limit) {
                 this.refuse(400, "a line is too long\n")
@@ -536,11 +547,23 @@ pub struct HttpConn {
             if (!this.more()) {
                 return null
             }
-            eol = this.buf.index_of("\r\n")
+            eol = this.buf.index_of(crlf)
         }
-        str l = this.buf.substring(0, eol)
-        this.buf = this.buf.substring(eol + 2, this.buf.len())
+        str? l = this.text_of(this.buf.slice(0, eol), "a line")
+        this.buf = this.buf.slice(eol + 2, this.buf.len())
         return l
+    }
+
+    /// `b` as text, or null (answered 400) when it is not UTF-8: what the
+    /// client sent is bytes (ADR-0044 D4), and a request is text.
+    @cap(Network)
+    func text_of(bytes b, str what) -> str? {
+        try {
+            return b.to_str()
+        } catch (Utf8Error e) {
+            this.refuse(400, what + " is not UTF-8 text\n")
+        }
+        return null
     }
 
     /// A chunked body, as it arrives (the body limit counts what is decoded),
@@ -548,7 +571,8 @@ pub struct HttpConn {
     /// client is gone or the body was refused.
     @cap(Network)
     func read_chunked() -> str? {
-        str body = ""
+        bytes body = b""
+        bytes crlf = b"\r\n"
         while (true) {
             str? sl = this.line(1024)
             if (sl == null) {
@@ -568,7 +592,7 @@ pub struct HttpConn {
                     }
                     trailers = t!! != ""
                 }
-                return body
+                return this.text_of(body, "the request body")
             }
             if (body.len() + size > this.limits.max_body_bytes) {
                 this.refuse(413, "request body too large\n")
@@ -579,12 +603,12 @@ pub struct HttpConn {
                     return null
                 }
             }
-            if (this.buf.substring(size, size + 2) != "\r\n") {
+            if (!this.buf.slice(size, size + 2).equals(crlf)) {
                 this.refuse(400, "a chunk is longer than its size\n")
                 return null
             }
-            body = body + this.buf.substring(0, size)
-            this.buf = this.buf.substring(size + 2, this.buf.len())
+            body = body.concat(this.buf.slice(0, size))
+            this.buf = this.buf.slice(size + 2, this.buf.len())
         }
         return null
     }
@@ -606,7 +630,7 @@ pub struct HttpConn {
                 by_deadline = true
             }
         }
-        str? got = ""
+        bytes? got = null
         try {
             got = recv_timeout(this.conn, wait)
         } catch (Error e) {
@@ -617,11 +641,11 @@ pub struct HttpConn {
             this.refuse(408, this.late + " took too long\n")
             return false
         }
-        if (got == null || got!! == "") {
+        if (got == null || got!!.len() == 0) {
             this.open = false
             return false
         }
-        this.buf = this.buf + got!!
+        this.buf = this.buf.concat(got!!)
         return true
     }
 
@@ -636,7 +660,7 @@ pub struct HttpConn {
 
 /// Serve HTTP on an accepted connection.
 pub func serve(Conn c, Limits l) -> HttpConn {
-    return HttpConn { conn: c, limits: l, buf: "", open: true, deadline: 0, late: "" }
+    return HttpConn { conn: c, limits: l, buf: b"", open: true, deadline: 0, late: "" }
 }
 
 // ---------------------------------------------------------------------------
@@ -709,18 +733,18 @@ pub struct ResponseReader {
     bool head                     // the answer to a HEAD: no body
     int32 max_header_bytes
     int64 max_body_bytes
-    str buf                       // received, not yet consumed
+    bytes buf                     // received, not yet consumed
     int32 stage                   // 0 head, 1 sized body, 2 chunk-size line, 3 chunk data, 4 trailers, 5 body to the close, 6 done
     int32 status
     List[str] headers
-    str body
+    bytes body
     int64 left                    // body bytes still to come (stage 1), or the current chunk's size (3)
     int64 trailer_bytes           // trailer bytes so far (stage 4)
 
     /// Take what a read brought. Throws when the response is malformed or
     /// goes past a limit.
-    pub func feed(str got) -> void {
-        this.buf = this.buf + got
+    pub func feed(bytes got) -> void {
+        this.buf = this.buf.concat(got)
         bool again = true
         while (again) {
             again = this.step()
@@ -757,14 +781,21 @@ pub struct ResponseReader {
         for (line in this.headers) {
             h.push(line.clone())
         }
-        return Response { status: this.status, headers: h, body: this.body.clone() }
+        str body = ""
+        try {
+            body = this.body.to_str()
+        } catch (Utf8Error e) {
+            throw(retold(e, "http " + this.url + ": the response body is not UTF-8 text (" + e.message + ")"))
+        }
+        return Response { status: this.status, headers: h, body: body }
     }
 
     /// One step through what is buffered: true when it made progress and
     /// there may be more to do.
     func step() -> bool {
         if (this.stage == 0) {
-            int64 end = this.buf.index_of("\r\n\r\n")
+            bytes blank = b"\r\n\r\n"
+            int64 end = this.buf.index_of(blank)
             if (end < 0 && this.buf.len() > this.max_header_bytes) {
                 throw("http " + this.url + ": the response headers are larger than the limit of {this.max_header_bytes} bytes")
             }
@@ -774,8 +805,8 @@ pub struct ResponseReader {
             if (end > this.max_header_bytes) {
                 throw("http " + this.url + ": the response headers are larger than the limit of {this.max_header_bytes} bytes")
             }
-            str block = this.buf.substring(0, end)
-            this.buf = this.buf.substring(end + 4, this.buf.len())
+            str block = this.text(this.buf.slice(0, end), "the response head")
+            this.buf = this.buf.slice(end + 4, this.buf.len())
             this.parse_head(block)
             return true
         }
@@ -783,22 +814,23 @@ pub struct ResponseReader {
             if (this.buf.len() < this.left) {
                 return false
             }
-            this.body = this.buf.substring(0, this.left)
-            this.buf = ""
+            this.body = this.buf.slice(0, this.left)
+            this.buf = b""
             this.left = 0
             this.stage = 6
             return false
         }
         if (this.stage == 2) {
-            int64 eol = this.buf.index_of("\r\n")
+            bytes crlf = b"\r\n"
+            int64 eol = this.buf.index_of(crlf)
             if (eol < 0 && this.buf.len() > 1024) {
                 throw("http " + this.url + ": a chunk-size line is longer than 1024 bytes")
             }
             if (eol < 0) {
                 return false
             }
-            str size_line = this.buf.substring(0, eol)
-            this.buf = this.buf.substring(eol + 2, this.buf.len())
+            str size_line = this.text(this.buf.slice(0, eol), "a chunk-size line")
+            this.buf = this.buf.slice(eol + 2, this.buf.len())
             int64 n = chunk_size(size_line)
             if (n < 0) {
                 throw("http " + this.url + ": bad chunk size: " + size_line)
@@ -816,16 +848,18 @@ pub struct ResponseReader {
             if (this.buf.len() < this.left + 2) {
                 return false
             }
-            if (this.buf.substring(this.left, this.left + 2) != "\r\n") {
+            bytes crlf = b"\r\n"
+            if (!this.buf.slice(this.left, this.left + 2).equals(crlf)) {
                 throw("http " + this.url + ": a chunk is longer than its size")
             }
-            this.body = this.body + this.buf.substring(0, this.left)
-            this.buf = this.buf.substring(this.left + 2, this.buf.len())
+            this.body = this.body.concat(this.buf.slice(0, this.left))
+            this.buf = this.buf.slice(this.left + 2, this.buf.len())
             this.stage = 2
             return true
         }
         if (this.stage == 4) {
-            int64 eol = this.buf.index_of("\r\n")
+            bytes crlf = b"\r\n"
+            int64 eol = this.buf.index_of(crlf)
             if (eol < 0 && this.trailer_bytes + this.buf.len() > this.max_header_bytes) {
                 throw("http " + this.url + ": the trailers are larger than the limit of {this.max_header_bytes} bytes")
             }
@@ -837,9 +871,9 @@ pub struct ResponseReader {
                 throw("http " + this.url + ": the trailers are larger than the limit of {this.max_header_bytes} bytes")
             }
             bool last = eol == 0
-            this.buf = this.buf.substring(eol + 2, this.buf.len())
+            this.buf = this.buf.slice(eol + 2, this.buf.len())
             if (last) {
-                this.buf = ""
+                this.buf = b""
                 this.stage = 6
                 return false
             }
@@ -847,10 +881,18 @@ pub struct ResponseReader {
         }
         if (this.stage == 5) {
             this.over_body(this.body.len() + this.buf.len())
-            this.body = this.body + this.buf
-            this.buf = ""
+            this.body = this.body.concat(this.buf)
+            this.buf = b""
         }
         return false
+    }
+
+    /// `b` as text: a ParseError, saying `what` was not, when it is not UTF-8.
+    func text(bytes b, str what) -> str {
+        if (!b.is_text()) {
+            throw(error("ParseError", "http " + this.url + ": " + what + " is not UTF-8 text"))
+        }
+        return b.to_str()
     }
 
     /// Throw when a body of `n` bytes would be over the limit.
@@ -891,7 +933,7 @@ pub struct ResponseReader {
         str? te = header_of(this.headers, "transfer-encoding")
         if (this.head || this.status == 204 || this.status == 304 || this.status < 200) {
             this.stage = 6                          // no body, whatever the headers say
-            this.buf = ""
+            this.buf = b""
         } else if (te != null) {
             if (length != 0 - 1) {
                 throw("http " + this.url + ": both Transfer-Encoding and Content-Length")
@@ -917,7 +959,7 @@ pub struct ResponseReader {
 pub func response_reader(str url, bool head, int32 max_header_bytes, int64 max_body_bytes) -> ResponseReader {
     List[str] h = list_new()
     return ResponseReader { url: url, head: head, max_header_bytes: max_header_bytes, max_body_bytes: max_body_bytes,
-        buf: "", stage: 0, status: 0, headers: h, body: "", left: 0, trailer_bytes: 0 }
+        buf: b"", stage: 0, status: 0, headers: h, body: b"", left: 0, trailer_bytes: 0 }
 }
 
 /// A whole response as received: the status line, headers, and a body that
@@ -925,7 +967,7 @@ pub func response_reader(str url, bool head, int32 max_header_bytes, int64 max_b
 /// malformed or ends early: before the end of its headers, before
 /// Content-Length bytes of body, or before a chunked body's last chunk and
 /// trailers. Bytes after a Content-Length or chunked body are ignored.
-pub func parse_response(str raw, bool head, str url) -> Response {
+pub func parse_response(bytes raw, bool head, str url) -> Response {
     ResponseReader r = response_reader(url, head, 2147483647, raw.len())
     r.feed(raw)
     return r.finish()

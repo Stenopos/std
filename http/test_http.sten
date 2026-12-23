@@ -116,7 +116,7 @@ func canned_server(Listener ls) -> void {
         str req = ""
         bool more = true
         while (more && req.index_of("\r\n\r\n") < 0) {
-            str got = recv(c)
+            str got = recv(c).to_str()
             req = req + got
             more = got != ""
         }
@@ -126,7 +126,7 @@ func canned_server(Listener ls) -> void {
             path = first.get(1).clone()
         }
         try {
-            discard send(c, canned(path))
+            discard send(c, canned(path).to_bytes())
         } catch (Error e) {
             eprintln("canned_server: " + e.message)
         }
@@ -157,26 +157,26 @@ func trickle(int32 port, str head, str drip) -> str {
     str all = ""
     try {
         if (head != "") {
-            discard send(c, head)
+            discard send(c, head.to_bytes())
         }
         int64 i = 0
         bool more = true
         while (more && i < drip.len()) {
-            discard send(c, drip.substring(i, i + 1))
+            discard send(c, drip.substring(i, i + 1).to_bytes())
             i = i + 1
-            str? got = recv_timeout(c, 50)
+            bytes? got = recv_timeout(c, 50)
             if (got != null) {
-                all = all + got!!
+                all = all + got!!.to_str()
                 more = false
             }
         }
         more = true
         while (more) {
-            str? got = recv_timeout(c, 3000)
-            if (got == null || got!! == "") {
+            bytes? got = recv_timeout(c, 3000)
+            if (got == null || got!!.len() == 0) {
                 more = false
             } else {
-                all = all + got!!
+                all = all + got!!.to_str()
             }
         }
     } catch (Error e) {
@@ -189,7 +189,7 @@ func trickle(int32 port, str head, str drip) -> str {
 /// Does parse_response throw for `raw`?
 func throws_parse(str raw) -> bool {
     try {
-        discard parse_response(raw, false, "x")
+        discard parse_response(raw.to_bytes(), false, "x")
     } catch (Error e) {
         return true
     }
@@ -199,16 +199,22 @@ func throws_parse(str raw) -> bool {
 /// Send `raw` on a new connection and read until the server closes it.
 @cap(Network)
 func raw_exchange(int32 port, str raw) -> str {
+    return raw_bytes_exchange(port, raw.to_bytes())
+}
+
+/// raw_exchange for bytes that need not be text.
+@cap(Network)
+func raw_bytes_exchange(int32 port, bytes raw) -> str {
     Conn c = connect("127.0.0.1", port)
     discard send(c, raw)
     str all = ""
     bool more = true
     while (more) {
-        str? got = recv_timeout(c, 3000)
-        if (got == null || got!! == "") {
+        bytes? got = recv_timeout(c, 3000)
+        if (got == null || got!!.len() == 0) {
             more = false
         } else {
-            all = all + got!!
+            all = all + got!!.to_str()
         }
     }
     discard close(c)
@@ -263,6 +269,9 @@ func main() -> void {
     fails += expect(fat.starts_with("HTTP/1.1 413 "), "an oversized body: 413")
     str junk = raw_exchange(port, "HELLO\r\n\r\n")
     fails += expect(junk.starts_with("HTTP/1.1 400 "), "a malformed request: 400")
+    // A request is text (ADR-0044 D4): a body that is not UTF-8 is a 400.
+    str binary = raw_bytes_exchange(port, b"POST /echo HTTP/1.1\r\nContent-Length: 2\r\n\r\n\xff\xfe")
+    fails += expect(binary.starts_with("HTTP/1.1 400 ") && binary.index_of("the request body is not UTF-8 text") >= 0, "a body that is not UTF-8: 400")
     int64 t0 = mono_ms()
     str slow = raw_exchange(port, "GET /healthz HTTP/1.1\r\nHost: x\r\n")
     fails += expect(slow == "" && mono_ms() - t0 < 2000, "a client that stops mid-request is dropped after the timeout")
@@ -311,12 +320,12 @@ func main() -> void {
     fails += expect(throws_parse("HTTP/1.1 2000 OK\r\n\r\n"), "a four-digit status is refused")
     fails += expect(throws_parse("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nI\r\n0\r\r\n\r\n"), "a bare CR on a chunk-size line is refused")
     fails += expect(throws_parse("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n 1\r\nI\r\n0\r\n\r\n"), "a space before a chunk size is refused")
-    Response bws = parse_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1 ;x=1\r\nI\r\n0\r\n\r\n", false, "x")
+    Response bws = parse_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1 ;x=1\r\nI\r\n0\r\n\r\n".to_bytes(), false, "x")
     fails += expect(bws.body == "I", "a space before a chunk extension is allowed")
     fails += expect(throws_parse("HTTP/1.0 200\r\nContent-Length: 1\u{18}\r\n\r\nab"), "a control byte in a header value is refused")
-    Response tab = parse_response("HTTP/1.1 200 OK\r\nX-A: a\tb\r\nContent-Length: 1\r\n\r\nI", false, "x")
+    Response tab = parse_response("HTTP/1.1 200 OK\r\nX-A: a\tb\r\nContent-Length: 1\r\n\r\nI".to_bytes(), false, "x")
     fails += expect(tab.body == "I", "a tab in a header value is allowed")
-    Response nob = parse_response("HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n", false, "x")
+    Response nob = parse_response("HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n".to_bytes(), false, "x")
     fails += expect(nob.status == 204 && nob.body == "", "a 204 has no body, whatever its headers say")
 
     // Nothing a program sends may add lines to a message (review RV-C4).
@@ -374,6 +383,17 @@ func main() -> void {
     err = fetch_error(cbase + "/cut-trailers", 65536, cast[int64](16777216))
     fails += expect(err.ends_with("the chunked body ended before its trailers did"), "a chunked body cut off in its trailers throws: " + err)
     fails += expect(throws_parse("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc"), "parse_response: a short Content-Length body throws")
+    // A response's body is text: one that is not UTF-8 throws a Utf8Error,
+    // and a character cut between two chunks is whole again.
+    str kind = ""
+    try {
+        discard parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n\xff\xfe", false, "x")
+    } catch (Utf8Error e) {
+        kind = e.kind.clone()
+    }
+    fails += expect(kind == "Utf8Error", "parse_response: a body that is not UTF-8 throws a Utf8Error")
+    Response cut = parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nc\xc3\r\n2\r\n\xa9!\r\n0\r\n\r\n", false, "x")
+    fails += expect(cut.body == "c\u{e9}!", "parse_response: a character split between chunks: " + cut.body)
     fails += expect(throws_parse("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n"), "parse_response: a chunked body without its last chunk throws")
     fails += expect(throws_parse("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n"), "parse_response: a chunked body without the end of its trailers throws")
 

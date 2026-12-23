@@ -26,8 +26,8 @@ func expect(bool cond, str name) -> int32 {
 func get(str host, int32 port, TlsOptions o) -> str {
     try {
         TlsConn c = connect(host, port, o)
-        discard send(c, "GET / HTTP/1.0\r\nHost: " + host + "\r\n\r\n")
-        str first = recv(c)
+        discard send(c, ("GET / HTTP/1.0\r\nHost: " + host + "\r\n\r\n").to_bytes())
+        str first = recv(c).to_str()
         close(c)
         return first.split("\r\n").get(0).clone()
     } catch (Error e) {
@@ -81,7 +81,7 @@ func main() -> void {
     fails += expect(none.ends_with("nothing would be checked (use verified() or pinned(...))"), "checking nothing is refused")
     TlsConn c = connect("localhost", port, pinned(pin))
     int64 t1 = mono_ms()
-    str? quiet = recv_timeout(c, 200)
+    bytes? quiet = recv_timeout(c, 200)
     fails += expect(quiet == null && mono_ms() - t1 >= 190, "recv_timeout: null after 200 ms of silence")
     close(c)
     discard run("kill $(cat " + dir + "/pid)")
