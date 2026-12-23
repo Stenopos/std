@@ -24,8 +24,8 @@ func error_of_exec(List[str] argv) -> str {
         Output o = execute(argv)
         // Any other status is a failure that names what happened.
         return "exit {o.code}"
-    } catch (str e) {
-        return e
+    } catch (Error e) {
+        return e.message.clone()
     }
 }
 

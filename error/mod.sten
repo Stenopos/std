@@ -1,0 +1,41 @@
+/// Stenopos standard library — error module
+/// Making the Errors that `throw` raises (ADR-0044 D2). `Error` itself is
+/// built in: a `kind` (what `catch (Kind e)` selects on), a `message` for a
+/// person, and the `cause` that led to it:
+///
+///   throw(error("ConfigError", "no port in {path}"))
+///   ...
+///   } catch (NetError e) {
+///       throw(wrap("ConfigError", "can't reach the config server", e))
+///   }
+///
+/// std's own failures have kinds: NetError (std.net, std.http), TlsError
+/// (std.tls), IoError (std.fs), OsError (std.os) and ParseError (std.json).
+/// A plain `throw("...")` raises kind "Error".
+module std.error
+
+/// An Error of `kind` with `message` and no cause.
+pub func error(str kind, str message) -> Error {
+    return Error { kind: kind, message: message, cause: null }
+}
+
+/// An Error of `kind` with `message`, caused by `cause`: a failure retold
+/// where there is more to say about it, with the original kept.
+pub func wrap(str kind, str message, Error cause) -> Error {
+    return Error { kind: kind, message: message, cause: cause }
+}
+
+/// `e` with another message: the same kind and cause.
+pub func retold(Error e, str message) -> Error {
+    return Error { kind: e.kind.clone(), message: message, cause: e.cause.clone() }
+}
+
+/// Every message along the chain, outermost first, joined by ": " (the
+/// line to log when the whole story matters).
+pub func chain(Error e) -> str {
+    if (e.cause == null) {
+        return e.message.clone()
+    }
+    Error c = e.cause!!
+    return e.message + ": " + chain(c)
+}

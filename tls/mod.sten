@@ -20,6 +20,8 @@
 /// throws, saying why. TLS 1.2 or newer; SNI is sent for names.
 module std.tls
 
+import std.error.{error}
+
 /// How to check the server.
 pub struct TlsOptions {
     pub bool verify           // check the chain and the host name
@@ -61,11 +63,11 @@ func open(str host, int32 port, TlsOptions opts, int32 ms) -> TlsConn {
         v = 1
     }
     if (!opts.verify && opts.pin_sha256 == "") {
-        throw("tls " + target(host, port) + ": neither verify nor a pin: nothing would be checked (use verified() or pinned(...))")
+        throw(error("TlsError", "tls " + target(host, port) + ": neither verify nor a pin: nothing would be checked (use verified() or pinned(...))"))
     }
     int32 id = tls_connect(host, port, opts.pin_sha256, opts.ca_file, v, ms)
     if (id < 0) {
-        throw("tls " + target(host, port) + ": " + net_error())
+        throw(error("TlsError", "tls " + target(host, port) + ": " + net_error()))
     }
     return TlsConn { id: id }
 }
@@ -88,7 +90,7 @@ pub func connect_timeout(str host, int32 port, TlsOptions opts, int32 ms) -> Tls
 pub func send(TlsConn c, str data) -> int32 {
     int32 n = tls_write(c.id, data)
     if (n < 0) {
-        throw("tls send: " + net_error())
+        throw(error("TlsError", "tls send: " + net_error()))
     }
     return n
 }
@@ -101,7 +103,7 @@ pub func recv(TlsConn c) -> str {
     if (got == "") {
         str why = net_error()
         if (why != "") {
-            throw("tls recv: " + why)
+            throw(error("TlsError", "tls recv: " + why))
         }
     }
     return got
@@ -118,7 +120,7 @@ pub func recv_timeout(TlsConn c, int32 ms) -> str? {
             return null
         }
         if (why != "") {
-            throw("tls recv: " + why)
+            throw(error("TlsError", "tls recv: " + why))
         }
     }
     return got

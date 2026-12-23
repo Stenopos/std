@@ -517,7 +517,7 @@ pub struct HttpConn {
         }
         try {
             discard send(this.conn, out + "\r\n" + r.body)
-        } catch (str e) {
+        } catch (Error e) {
             this.open = false             // the client went away
         }
     }
@@ -609,7 +609,7 @@ pub struct HttpConn {
         str? got = ""
         try {
             got = recv_timeout(this.conn, wait)
-        } catch (str e) {
+        } catch (Error e) {
             this.open = false
             return false
         }

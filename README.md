@@ -18,6 +18,7 @@ written in Stenopos itself.
 | `os` | Programs without a shell: `execute(argv)`, `execute_with(argv, ExecOptions)` -> `Output { code, stdout, stderr }`; `environ()`; signals: `watch_signals`, `wait_signal`, `SIGTERM`...; the shell when wanted (`run`); argv helpers. execute and signals need Syntagma rc.7 | **Implemented + tested** |
 | `time` | Clocks (`unix`, `mono_ns`), `sleep_ms`, the UTC/local calendar, `format`/`rfc3339` (int64 seconds: exact past 2038). Needs Syntagma rc.7 | **Implemented + tested** |
 | `convert` | Primitive ↔ string: int/int64/float/bool_to_str, parse_int32 / parse_int64 (null when not a number or out of range), is_int | **Implemented + tested** |
+| `error` | Making Errors (ADR-0044 D2): `error(kind, message)`, `wrap(kind, message, cause)`, `retold`, `chain`. std throws NetError, TlsError, IoError, OsError and ParseError. Needs Syntagma rc.9 | **Implemented + tested** |
 | `fmt` | Number and string formatting, radix conversion, `fixed` (a float rounded for display) | **Implemented + tested** |
 | `bytes` | Byte buffers: building, little/big-endian reads and writes | **Implemented + tested** |
 | `hex`, `base64` | Encoding and decoding byte buffers | **Implemented + tested** |

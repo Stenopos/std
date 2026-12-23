@@ -10,6 +10,7 @@
 module std.os
 
 import std.convert.{parse_int32, parse_int64}
+import std.error.{error}
 
 // ---------------------------------------------------------------------------
 // Running programs (ADR-0043 §3.6)
@@ -64,7 +65,7 @@ pub func execute_with(List[str] argv, ExecOptions opts) -> Output {
     }
     str r = os_exec(nul_join(argv), nul_join(opts.env), opts.dir, opts.stdin)
     if (r == "") {
-        throw("exec " + prog + ": " + os_error())
+        throw(error("OsError", "exec " + prog + ": " + os_error()))
     }
     int64 nl = r.index_of("\n")
     List[str] head = r.substring(0, nl).split(" ")
@@ -117,7 +118,7 @@ pub func watch_signals(List[int32] sigs) -> void {
         list = list + "{s}"
     }
     if (sig_watch(list) < 0) {
-        throw("watch_signals: " + os_error())
+        throw(error("OsError", "watch_signals: " + os_error()))
     }
 }
 
@@ -127,7 +128,7 @@ pub func watch_signals(List[int32] sigs) -> void {
 pub func wait_signal(int32 ms) -> int32? {
     int32 s = sig_wait(ms)
     if (s < 0) {
-        throw("wait_signal: " + os_error())
+        throw(error("OsError", "wait_signal: " + os_error()))
     }
     if (s == 0) {
         return null
@@ -154,7 +155,7 @@ pub func wait_signal(int32 ms) -> int32? {
 pub func notify_signals(List[int32] sigs, chan[int32] into) -> void {
     watch_signals(sigs)
     if (sig_forward(into) < 0) {
-        throw("notify_signals: " + os_error())
+        throw(error("OsError", "notify_signals: " + os_error()))
     }
 }
 

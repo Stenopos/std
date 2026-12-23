@@ -30,8 +30,8 @@ func get(str host, int32 port, TlsOptions o) -> str {
         str first = recv(c)
         close(c)
         return first.split("\r\n").get(0).clone()
-    } catch (str e) {
-        return "error: " + e
+    } catch (Error e) {
+        return "error: " + e.message
     }
 }
 

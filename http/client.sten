@@ -34,6 +34,7 @@ import std.http.{Response, ResponseReader, Url, parse_url, response_reader, outg
 import std.net.{Conn, connect_timeout, recv_timeout, send, close}
 import std.tls.{TlsConn, TlsOptions, verified}
 import std.tls as secure
+import std.error.{retold}
 
 /// A request to send: `request(method, url)` fills in the usual, then set what
 /// you need.
@@ -146,9 +147,9 @@ func exchange_tcp(Url u, ClientRequest q, str msg) -> Response {
                 r.feed(got!!)
             }
         }
-    } catch (str e) {
+    } catch (Error e) {
         discard close(c)
-        throw(with_url(q.url, e))
+        throw(retold(e, with_url(q.url, e.message)))
     }
     discard close(c)
     return r.finish()
@@ -173,9 +174,9 @@ func exchange_tls(Url u, ClientRequest q, str msg) -> Response {
                 r.feed(got!!)
             }
         }
-    } catch (str e) {
+    } catch (Error e) {
         secure.close(c)
-        throw(with_url(q.url, e))
+        throw(retold(e, with_url(q.url, e.message)))
     }
     secure.close(c)
     return r.finish()

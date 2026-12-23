@@ -127,8 +127,8 @@ func canned_server(Listener ls) -> void {
         }
         try {
             discard send(c, canned(path))
-        } catch (str e) {
-            eprintln("canned_server: " + e)
+        } catch (Error e) {
+            eprintln("canned_server: " + e.message)
         }
         discard close(c)
     }
@@ -142,8 +142,8 @@ func fetch_error(str url, int32 max_header_bytes, int64 max_body_bytes) -> str {
     q.max_body_bytes = max_body_bytes
     try {
         discard fetch(q)
-    } catch (str e) {
-        return e
+    } catch (Error e) {
+        return e.message.clone()
     }
     return ""
 }
@@ -179,8 +179,8 @@ func trickle(int32 port, str head, str drip) -> str {
                 all = all + got!!
             }
         }
-    } catch (str e) {
-        all = all + "[" + e + "]"
+    } catch (Error e) {
+        all = all + "[" + e.message + "]"
     }
     discard close(c)
     return all
@@ -190,7 +190,7 @@ func trickle(int32 port, str head, str drip) -> str {
 func throws_parse(str raw) -> bool {
     try {
         discard parse_response(raw, false, "x")
-    } catch (str e) {
+    } catch (Error e) {
         return true
     }
     return false
@@ -323,8 +323,8 @@ func main() -> void {
     str split_url = ""
     try {
         discard get(base + "/x HTTP/1.1\r\nHost: a\r\n\r\nGET /admin")
-    } catch (str err) {
-        split_url = err
+    } catch (Error err) {
+        split_url = err.message.clone()
     }
     fails += expect(split_url.index_of("control character") >= 0, "a URL with CR LF is refused before sending: " + split_url)
     str split_hdr = ""
@@ -332,8 +332,8 @@ func main() -> void {
         ClientRequest sq0 = request("GET", base + "/healthz")
         sq0.headers.push("X-A: 1\r\nX-Injected: yes")
         discard fetch(sq0)
-    } catch (str err) {
-        split_hdr = err
+    } catch (Error err) {
+        split_hdr = err.message.clone()
     }
     fails += expect(split_hdr.index_of("contains a CR, LF or NUL") >= 0, "a header with CR LF is refused before sending: " + split_hdr)
     Response echoed = get(base + "/echo-header?aNLSet-Cookie:%20x=1")
@@ -385,15 +385,15 @@ func main() -> void {
     str bad = ""
     try {
         discard parse_url("ftp://x")
-    } catch (str err) {
-        bad = err
+    } catch (Error err) {
+        bad = err.message.clone()
     }
     fails += expect(bad == "http: not an http:// or https:// URL: ftp://x", "other schemes are refused")
     str refused = ""
     try {
         discard get("http://127.0.0.1:1/")
-    } catch (str err) {
-        refused = err
+    } catch (Error err) {
+        refused = err.message.clone()
     }
     fails += expect(refused == "connect 127.0.0.1:1: connection refused", "a refused connection throws: " + refused)
 
@@ -413,7 +413,7 @@ func main() -> void {
         while (status == 0 && mono_ms() - t1 < 5000) {
             try {
                 status = fetch(sq).status
-            } catch (str err) {
+            } catch (Error err) {
                 sleep_ms(50)
             }
         }

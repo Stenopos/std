@@ -23,6 +23,7 @@
 module std.fs
 
 import std.convert.{parse_int32, parse_int64}
+import std.error.{error}
 
 /// What `stat` reports about a path. A symbolic link is described itself,
 /// not followed.
@@ -38,7 +39,7 @@ pub struct FileInfo {
 /// Throw `<op> <path>: <the system's reason>`.
 @cap(File)
 func fail_on(str op, str path) -> void {
-    throw(op + " " + path + ": " + fs_error())
+    throw(error("IoError", op + " " + path + ": " + fs_error()))
 }
 
 /// The contents of `path`, or null when it doesn't exist. Throws for any
@@ -144,7 +145,7 @@ pub func append(str path, str text) -> void {
 @cap(File)
 pub func rename(str from, str to) -> void {
     if (fs_rename(from, to) < 0) {
-        throw("rename " + from + " to " + to + ": " + fs_error())
+        throw(error("IoError", "rename " + from + " to " + to + ": " + fs_error()))
     }
 }
 

@@ -18,6 +18,7 @@
 module std.json
 
 import std.string.{from_code_point}
+import std.error.{error}
 
 /// The deepest nesting of arrays and objects `parse` accepts. Each level is a
 /// recursive call, so unbounded nesting could exhaust the stack.
@@ -198,7 +199,7 @@ pub func parse(str s) -> Json {
     Json v = parse_value(s, pos, 0)
     skip_ws(s, pos)
     if (pos.get(0) != s.len()) {
-        throw("json.parse: trailing characters after the value")
+        throw(error("ParseError", "json.parse: trailing characters after the value"))
     }
     return v
 }
@@ -225,13 +226,13 @@ func parse_value(str s, List[int32] pos, int32 depth) -> Json {
     if (c == 45 || (c >= 48 && c <= 57)) {   // '-' or digit
         return parse_number(s, pos)
     }
-    throw("json.parse: unexpected character")
+    throw(error("ParseError", "json.parse: unexpected character"))
 }
 
 /// TODO: what `expect_char` does.
 func expect_char(str s, List[int32] pos, int32 want, str name) -> void {
     if (peek(s, pos) != want) {
-        throw("json.parse: expected {name}")
+        throw(error("ParseError", "json.parse: expected {name}"))
     }
     advance(pos)
 }
@@ -244,7 +245,7 @@ func parse_string(str s, List[int32] pos) -> str {
     while (go) {
         int32 c = peek(s, pos)
         if (c == 0 - 1) {
-            throw("json.parse: unterminated string")
+            throw(error("ParseError", "json.parse: unterminated string"))
         }
         if (c == 34) {                 // closing '"'
             advance(pos)
@@ -273,31 +274,31 @@ func parse_string(str s, List[int32] pos) -> str {
                 int32 cp = read_hex4(s, pos)
                 if (cp >= 0xD800 && cp <= 0xDBFF) {
                     if (peek(s, pos) != 92) {
-                        throw("json.parse: a high surrogate without its low half")
+                        throw(error("ParseError", "json.parse: a high surrogate without its low half"))
                     }
                     advance(pos)
                     if (peek(s, pos) != 117) {
-                        throw("json.parse: a high surrogate without its low half")
+                        throw(error("ParseError", "json.parse: a high surrogate without its low half"))
                     }
                     advance(pos)
                     int32 lo = read_hex4(s, pos)
                     if (lo < 0xDC00 || lo > 0xDFFF) {
-                        throw("json.parse: a high surrogate without its low half")
+                        throw(error("ParseError", "json.parse: a high surrogate without its low half"))
                     }
                     cp = 0x10000 + (cp - 0xD800) * 1024 + (lo - 0xDC00)
                 } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
-                    throw("json.parse: a low surrogate without its high half")
+                    throw(error("ParseError", "json.parse: a low surrogate without its high half"))
                 }
                 if (cp == 0) {
-                    throw("json.parse: \\u0000 is not supported in a string")
+                    throw(error("ParseError", "json.parse: \\u0000 is not supported in a string"))
                 }
                 str? ch = from_code_point(cp)
                 if (ch == null) {
-                    throw("json.parse: invalid \\u escape")
+                    throw(error("ParseError", "json.parse: invalid \\u escape"))
                 }
                 parts.push(ch!!)
             } else {
-                throw("json.parse: invalid escape")
+                throw(error("ParseError", "json.parse: invalid escape"))
             }
         } else {
             int32 p = pos.get(0)
@@ -323,7 +324,7 @@ func read_hex4(str s, List[int32] pos) -> int32 {
             d = h - 55
         }
         if (d < 0) {
-            throw("json.parse: \\u needs four hexadecimal digits")
+            throw(error("ParseError", "json.parse: \\u needs four hexadecimal digits"))
         }
         v = v * 16 + d
         advance(pos)
@@ -341,7 +342,7 @@ func parse_number(str s, List[int32] pos) -> Json {
         advance(pos)
     }
     if (peek(s, pos) == 48 && peek_at(s, pos, 1) >= 48 && peek_at(s, pos, 1) <= 57) {
-        throw("json.parse: a number with a leading zero")
+        throw(error("ParseError", "json.parse: a number with a leading zero"))
     }
     // Accumulated as a negative number, so -9223372036854775808 fits too.
     int64 val = 0
@@ -352,24 +353,24 @@ func parse_number(str s, List[int32] pos) -> Json {
         if (c >= 48 && c <= 57) {
             int64 d = cast[int64](c - 48)
             if (val < (-9223372036854775807 - 1 + d) / 10) {
-                throw("json.parse: a number outside int64")
+                throw(error("ParseError", "json.parse: a number outside int64"))
             }
             val = val * 10 - d
             any = true
             advance(pos)
         } else if (c == 46 || c == 101 || c == 69) {
             // '.', 'e', 'E' — JSON floats/exponents are not supported yet.
-            throw("json.parse: non-integer numbers are not supported yet")
+            throw(error("ParseError", "json.parse: non-integer numbers are not supported yet"))
         } else {
             go = false
         }
     }
     if (!any) {
-        throw("json.parse: malformed number")
+        throw(error("ParseError", "json.parse: malformed number"))
     }
     if (!neg) {
         if (val == -9223372036854775807 - 1) {
-            throw("json.parse: a number outside int64")
+            throw(error("ParseError", "json.parse: a number outside int64"))
         }
         val = 0 - val
     }
@@ -405,7 +406,7 @@ func parse_null(str s, List[int32] pos) -> Json {
 /// TODO: what `parse_array` does.
 func parse_array(str s, List[int32] pos, int32 depth) -> Json {
     if (depth >= MAX_DEPTH) {
-        throw("json.parse: nested deeper than {MAX_DEPTH}")
+        throw(error("ParseError", "json.parse: nested deeper than {MAX_DEPTH}"))
     }
     expect_char(s, pos, 91, "'['")
     List[Json] items = list_new()
@@ -425,7 +426,7 @@ func parse_array(str s, List[int32] pos, int32 depth) -> Json {
             advance(pos)
             go = false
         } else {
-            throw("json.parse: expected ',' or ']' in array")
+            throw(error("ParseError", "json.parse: expected ',' or ']' in array"))
         }
     }
     return Json.JArr(items)
@@ -434,7 +435,7 @@ func parse_array(str s, List[int32] pos, int32 depth) -> Json {
 /// TODO: what `parse_object` does.
 func parse_object(str s, List[int32] pos, int32 depth) -> Json {
     if (depth >= MAX_DEPTH) {
-        throw("json.parse: nested deeper than {MAX_DEPTH}")
+        throw(error("ParseError", "json.parse: nested deeper than {MAX_DEPTH}"))
     }
     expect_char(s, pos, 123, "'\{'")
     List[Json] entries = list_new()
@@ -459,7 +460,7 @@ func parse_object(str s, List[int32] pos, int32 depth) -> Json {
             advance(pos)
             go = false
         } else {
-            throw("json.parse: expected ',' or '\}' in object")
+            throw(error("ParseError", "json.parse: expected ',' or '\}' in object"))
         }
     }
     return Json.JObj(entries)

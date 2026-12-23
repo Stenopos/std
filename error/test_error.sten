@@ -1,0 +1,64 @@
+/// Tests for std.error: building Errors, kinds through throw and catch,
+/// causes and chains.
+module std.error.tests
+
+import std.error.{error, wrap, retold, chain}
+
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}")
+    return 1
+}
+
+func dial(str host) -> void {
+    throw(error("NetError", "connect {host}: refused"))
+}
+
+func load(str host) -> void {
+    try {
+        dial(host)
+    } catch (NetError e) {
+        throw(wrap("ConfigError", "can't load the config", e))
+    }
+}
+
+/// A kind selects its clause; a cause survives the rethrow.
+func test_kinds() -> int32 {
+    int32 fails = 0
+    str got = ""
+    try {
+        load("db")
+    } catch (NetError e) {
+        got = "net"
+    } catch (ConfigError e) {
+        got = e.kind + " / " + chain(e)
+        fails += expect(e.cause != null, "the cause is kept")
+    }
+    fails += expect(got == "ConfigError / can't load the config: connect db: refused", "kind and chain")
+    str plain = ""
+    try {
+        throw("plain")
+    } catch (Error e) {
+        plain = e.kind + ": " + e.message
+    }
+    fails += expect(plain == "Error: plain", "a thrown str is kind Error")
+    Error r = retold(error("IoError", "x"), "read config.toml: x")
+    fails += expect(r.kind == "IoError" && r.message == "read config.toml: x", "retold keeps the kind")
+    return fails
+}
+
+/// Run every check; print PASS, or fail the program with the number that
+/// failed.
+func main() -> void {
+    int32 fails = 0
+    println("std.error tests:")
+    fails += test_kinds()
+    if (fails > 0) {
+        fail("FAIL: {fails} check(s) failed")
+    }
+    println("PASS: all std.error checks passed")
+}
