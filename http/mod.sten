@@ -372,7 +372,7 @@ pub struct HttpConn {
     /// something this answered itself (400, 413, 431, 501, and 408 for a
     /// head or body that missed its deadline).
     @cap(Network)
-    pub func next() -> Request? {
+    pub mut func next() -> Request? {
         if (!this.open) {
             return null
         }
@@ -496,7 +496,7 @@ pub struct HttpConn {
     /// Answer the request `next` returned. Content-Length is set from the
     /// body, and Connection: close when the connection ends after this.
     @cap(Network)
-    pub func respond(Response r) -> void {
+    pub mut func respond(Response r) -> void {
         // A header with a CR or LF in it (most likely a value taken from the
         // request) would split the response. Sending a 500 instead, and saying
         // why on stderr, keeps the service running (throwing would end it, and
@@ -536,7 +536,7 @@ pub struct HttpConn {
     /// its CRLF; null when the client is gone, or (refused) when the line is
     /// longer than `limit`.
     @cap(Network)
-    func line(int64 limit) -> str? {
+    mut func line(int64 limit) -> str? {
         bytes crlf = b"\r\n"
         int64 eol = this.buf.index_of(crlf)
         while (eol < 0) {
@@ -557,7 +557,7 @@ pub struct HttpConn {
     /// `b` as text, or null (answered 400) when it is not UTF-8: what the
     /// client sent is bytes (ADR-0044 D4), and a request is text.
     @cap(Network)
-    func text_of(bytes b, str what) -> str? {
+    mut func text_of(bytes b, str what) -> str? {
         try {
             return b.to_str()
         } catch (Utf8Error e) {
@@ -570,7 +570,7 @@ pub struct HttpConn {
     /// then its trailer lines, which are read and dropped. Null when the
     /// client is gone or the body was refused.
     @cap(Network)
-    func read_chunked() -> str? {
+    mut func read_chunked() -> str? {
         bytes body = b""
         bytes crlf = b"\r\n"
         while (true) {
@@ -616,7 +616,7 @@ pub struct HttpConn {
     /// Read more into buf: false (and closed) at the end, a timeout or an
     /// error, and (answered 408) when the deadline passes first.
     @cap(Network)
-    func more() -> bool {
+    mut func more() -> bool {
         int32 wait = this.limits.timeout_ms
         bool by_deadline = false
         if (this.deadline > 0) {
@@ -652,7 +652,7 @@ pub struct HttpConn {
     /// Close after answering `status` with `why`: the client sent something
     /// this won't serve, so the rest of the connection can't be trusted.
     @cap(Network)
-    func refuse(int32 status, str why) -> void {
+    mut func refuse(int32 status, str why) -> void {
         this.open = false
         this.respond(text(status, why))
     }
@@ -743,7 +743,7 @@ pub struct ResponseReader {
 
     /// Take what a read brought. Throws when the response is malformed or
     /// goes past a limit.
-    pub func feed(bytes got) -> void {
+    pub mut func feed(bytes got) -> void {
         this.buf = this.buf.concat(got)
         bool again = true
         while (again) {
@@ -792,7 +792,7 @@ pub struct ResponseReader {
 
     /// One step through what is buffered: true when it made progress and
     /// there may be more to do.
-    func step() -> bool {
+    mut func step() -> bool {
         if (this.stage == 0) {
             bytes blank = b"\r\n\r\n"
             int64 end = this.buf.index_of(blank)
@@ -904,7 +904,7 @@ pub struct ResponseReader {
 
     /// The status line and headers in `block`, checked; then what the body
     /// will be (RFC 9112 6.3).
-    func parse_head(str block) -> void {
+    mut func parse_head(str block) -> void {
         str bad = head_problem(block)
         if (bad != "") {
             throw("http " + this.url + ": " + bad)

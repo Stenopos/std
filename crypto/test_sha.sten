@@ -40,7 +40,7 @@ func expect_streamed(int32 n, int32 blocks) -> int32 {
     int64 off = 0
     int32 k = 0
     while (k < blocks) {
-        sha256_block(state, whole, off)
+        sha256_block(mut state, whole, off)
         off = off + 64
         k = k + 1
     }
@@ -50,7 +50,7 @@ func expect_streamed(int32 n, int32 blocks) -> int32 {
         rest.push(whole.get(i))
         i = i + 1
     }
-    return expect_hex(sha256_finish(state, rest, off), hex_encode(sha256(msg(n))), "sha256 streamed: {n} bytes, {blocks} block(s) first")
+    return expect_hex(sha256_finish(mut state, rest, off), hex_encode(sha256(msg(n))), "sha256 streamed: {n} bytes, {blocks} block(s) first")
 }
 
 /// Check SHA-1, SHA-256 and SHA-512 digests against known values at many

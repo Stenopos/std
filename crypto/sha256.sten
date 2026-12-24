@@ -29,7 +29,7 @@ func rotr(uint32 x, uint32 n) -> uint32 {
 
 /// Run the compression function on the 64 bytes of `data` starting at
 /// `off`, updating `state` (eight words, from `sha256_init`) in place.
-pub func sha256_block(List[uint32] state, List[int32] data, int64 off) -> void {
+pub func sha256_block(mut List[uint32] state, List[int32] data, int64 off) -> void {
     uint32[64] k = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
         0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -98,11 +98,11 @@ pub func sha256_block(List[uint32] state, List[int32] data, int64 off) -> void {
 /// Finish a digest: compress `tail` (the bytes not yet fed, any length),
 /// pad, and return the 32-byte digest. `before` is the number of bytes
 /// already compressed into `state` with `sha256_block` (a multiple of 64).
-pub func sha256_finish(List[uint32] state, List[int32] tail, int64 before) -> List[int32] {
+pub func sha256_finish(mut List[uint32] state, List[int32] tail, int64 before) -> List[int32] {
     int64 full = tail.len() - tail.len() % 64
     int64 off = 0
     while (off < full) {
-        sha256_block(state, tail, off)
+        sha256_block(mut state, tail, off)
         off = off + 64
     }
     List[int32] last = list_new()
@@ -122,7 +122,7 @@ pub func sha256_finish(List[uint32] state, List[int32] tail, int64 before) -> Li
     }
     off = 0
     while (off < last.len()) {
-        sha256_block(state, last, off)
+        sha256_block(mut state, last, off)
         off = off + 64
     }
     List[int32] out = list_new()
@@ -139,7 +139,7 @@ pub func sha256_finish(List[uint32] state, List[int32] tail, int64 before) -> Li
 /// The SHA256 digest of `msg`: 32 bytes.
 pub func sha256(List[int32] msg) -> List[int32] {
     List[uint32] h = sha256_init()
-    return sha256_finish(h, msg, 0)
+    return sha256_finish(mut h, msg, 0)
 }
 
 /// The digest of a string's bytes.

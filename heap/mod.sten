@@ -17,14 +17,14 @@
 module std.heap
 
 /// Swap elements `i` and `j` of `h`.
-func swap_at[T](List[T] h, int64 i, int64 j) -> void {
+func swap_at[T](mut List[T] h, int64 i, int64 j) -> void {
     T t = h.get(i).clone()
     h.set(i, h.get(j).clone())
     h.set(j, t)
 }
 
 /// Add `x` to the heap `h`.
-pub func heap_push[T](List[T] h, T x, fn(T, T)->bool before) -> void {
+pub func heap_push[T](mut List[T] h, T x, fn(T, T)->bool before) -> void {
     h.push(x)
     int64 i = h.len() - 1
     while (i > 0) {
@@ -32,14 +32,14 @@ pub func heap_push[T](List[T] h, T x, fn(T, T)->bool before) -> void {
         if (!before(h.get(i), h.get(up))) {
             return
         }
-        swap_at(h, i, up)
+        swap_at(mut h, i, up)
         i = up
     }
 }
 
 /// Take the element that goes first out of the heap `h` (which must not be
 /// empty: check `h.len() > 0`).
-pub func heap_pop[T](List[T] h, fn(T, T)->bool before) -> T {
+pub func heap_pop[T](mut List[T] h, fn(T, T)->bool before) -> T {
     T last = h.pop()
     int64 n = h.len()
     if (n == 0) {
@@ -61,7 +61,7 @@ pub func heap_pop[T](List[T] h, fn(T, T)->bool before) -> T {
         if (m == i) {
             return top
         }
-        swap_at(h, i, m)
+        swap_at(mut h, i, m)
         i = m
     }
     return top

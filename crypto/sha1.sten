@@ -17,7 +17,7 @@ func rotl(uint32 x, uint32 n) -> uint32 {
 
 /// Run the compression function on the 64 bytes of `data` starting at
 /// `off`, updating the five words of `h` in place.
-func sha1_block(List[uint32] h, List[int32] data, int64 off) -> void {
+func sha1_block(mut List[uint32] h, List[int32] data, int64 off) -> void {
     uint32[80] w = [
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -99,7 +99,7 @@ pub func sha1(List[int32] msg) -> List[int32] {
     }
     int64 off = 0
     while (off < p.len()) {
-        sha1_block(h, p, off)
+        sha1_block(mut h, p, off)
         off = off + 64
     }
     List[int32] out = list_new()

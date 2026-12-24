@@ -305,7 +305,7 @@ pub struct Stopwatch {
     int64 lapped
 
     /// Nanoseconds since the last lap (or the start), starting a new lap.
-    pub func lap_ns() -> int64 {
+    pub mut func lap_ns() -> int64 {
         int64 now = mono_ns()
         int64 d = now - this.lapped
         this.lapped = now

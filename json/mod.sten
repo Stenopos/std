@@ -176,17 +176,17 @@ func peek_at(str s, List[int32] pos, int32 k) -> int32 {
 }
 
 /// TODO: what `advance` does.
-func advance(List[int32] pos) -> void {
+func advance(mut List[int32] pos) -> void {
     pos.set(0, pos.get(0) + 1)
 }
 
 /// TODO: what `skip_ws` does.
-func skip_ws(str s, List[int32] pos) -> void {
+func skip_ws(str s, mut List[int32] pos) -> void {
     bool go = true
     while (go) {
         int32 c = peek(s, pos)
         if (c == 32 || c == 9 || c == 10 || c == 13) {
-            advance(pos)
+            advance(mut pos)
         } else {
             go = false
         }
@@ -197,9 +197,9 @@ func skip_ws(str s, List[int32] pos) -> void {
 pub func parse(str s) -> Json {
     List[int32] pos = list_new()
     pos.push(0)
-    skip_ws(s, pos)
-    Json v = parse_value(s, pos, 0)
-    skip_ws(s, pos)
+    skip_ws(s, mut pos)
+    Json v = parse_value(s, mut pos, 0)
+    skip_ws(s, mut pos)
     if (pos.get(0) != s.len()) {
         throw(error("ParseError", "json.parse: trailing characters after the value"))
     }
@@ -207,41 +207,41 @@ pub func parse(str s) -> Json {
 }
 
 /// TODO: what `parse_value` does.
-func parse_value(str s, List[int32] pos, int32 depth) -> Json {
-    skip_ws(s, pos)
+func parse_value(str s, mut List[int32] pos, int32 depth) -> Json {
+    skip_ws(s, mut pos)
     int32 c = peek(s, pos)
     if (c == 123) {          // '{'
-        return parse_object(s, pos, depth)
+        return parse_object(s, mut pos, depth)
     }
     if (c == 91) {           // '['
-        return parse_array(s, pos, depth)
+        return parse_array(s, mut pos, depth)
     }
     if (c == 34) {           // '"'
-        return Json.JStr(parse_string(s, pos))
+        return Json.JStr(parse_string(s, mut pos))
     }
     if (c == 116 || c == 102) {   // 't' / 'f'
-        return parse_bool(s, pos)
+        return parse_bool(s, mut pos)
     }
     if (c == 110) {          // 'n'
-        return parse_null(s, pos)
+        return parse_null(s, mut pos)
     }
     if (c == 45 || (c >= 48 && c <= 57)) {   // '-' or digit
-        return parse_number(s, pos)
+        return parse_number(s, mut pos)
     }
     throw(error("ParseError", "json.parse: unexpected character"))
 }
 
 /// TODO: what `expect_char` does.
-func expect_char(str s, List[int32] pos, int32 want, str name) -> void {
+func expect_char(str s, mut List[int32] pos, int32 want, str name) -> void {
     if (peek(s, pos) != want) {
         throw(error("ParseError", "json.parse: expected {name}"))
     }
-    advance(pos)
+    advance(mut pos)
 }
 
 /// TODO: what `parse_string` does.
-func parse_string(str s, List[int32] pos) -> str {
-    expect_char(s, pos, 34, "opening quote")
+func parse_string(str s, mut List[int32] pos) -> str {
+    expect_char(s, mut pos, 34, "opening quote")
     List[str] parts = list_new()
     bool go = true
     while (go) {
@@ -250,12 +250,12 @@ func parse_string(str s, List[int32] pos) -> str {
             throw(error("ParseError", "json.parse: unterminated string"))
         }
         if (c == 34) {                 // closing '"'
-            advance(pos)
+            advance(mut pos)
             go = false
         } else if (c == 92) {          // backslash escape
-            advance(pos)
+            advance(mut pos)
             int32 e = peek(s, pos)
-            advance(pos)
+            advance(mut pos)
             if (e == 110) {
                 parts.push("\n")
             } else if (e == 116) {
@@ -273,17 +273,17 @@ func parse_string(str s, List[int32] pos) -> str {
             } else if (e == 102) {     // \f
                 parts.push(str_from_byte(12))
             } else if (e == 117) {     // \uXXXX, a surrogate pair as two
-                int32 cp = read_hex4(s, pos)
+                int32 cp = read_hex4(s, mut pos)
                 if (cp >= 0xD800 && cp <= 0xDBFF) {
                     if (peek(s, pos) != 92) {
                         throw(error("ParseError", "json.parse: a high surrogate without its low half"))
                     }
-                    advance(pos)
+                    advance(mut pos)
                     if (peek(s, pos) != 117) {
                         throw(error("ParseError", "json.parse: a high surrogate without its low half"))
                     }
-                    advance(pos)
-                    int32 lo = read_hex4(s, pos)
+                    advance(mut pos)
+                    int32 lo = read_hex4(s, mut pos)
                     if (lo < 0xDC00 || lo > 0xDFFF) {
                         throw(error("ParseError", "json.parse: a high surrogate without its low half"))
                     }
@@ -308,7 +308,7 @@ func parse_string(str s, List[int32] pos) -> str {
             int64 k = ch.len()
             parts.push(ch)
             while (k > 0) {
-                advance(pos)
+                advance(mut pos)
                 k -= 1
             }
         }
@@ -317,7 +317,7 @@ func parse_string(str s, List[int32] pos) -> str {
 }
 
 /// Four hexadecimal digits after `\u`, as a number.
-func read_hex4(str s, List[int32] pos) -> int32 {
+func read_hex4(str s, mut List[int32] pos) -> int32 {
     int32 v = 0
     int32 k = 0
     while (k < 4) {
@@ -334,7 +334,7 @@ func read_hex4(str s, List[int32] pos) -> int32 {
             throw(error("ParseError", "json.parse: \\u needs four hexadecimal digits"))
         }
         v = v * 16 + d
-        advance(pos)
+        advance(mut pos)
         k = k + 1
     }
     return v
@@ -342,11 +342,11 @@ func read_hex4(str s, List[int32] pos) -> int32 {
 
 /// An integer: an optional '-', then digits with no leading zero, within
 /// int64. Fractions and exponents throw (JNum holds integers).
-func parse_number(str s, List[int32] pos) -> Json {
+func parse_number(str s, mut List[int32] pos) -> Json {
     bool neg = false
     if (peek(s, pos) == 45) {          // '-'
         neg = true
-        advance(pos)
+        advance(mut pos)
     }
     if (peek(s, pos) == 48 && peek_at(s, pos, 1) >= 48 && peek_at(s, pos, 1) <= 57) {
         throw(error("ParseError", "json.parse: a number with a leading zero"))
@@ -364,7 +364,7 @@ func parse_number(str s, List[int32] pos) -> Json {
             }
             val = val * 10 - d
             any = true
-            advance(pos)
+            advance(mut pos)
         } else if (c == 46 || c == 101 || c == 69) {
             // '.', 'e', 'E' — JSON floats/exponents are not supported yet.
             throw(error("ParseError", "json.parse: non-integer numbers are not supported yet"))
@@ -385,52 +385,52 @@ func parse_number(str s, List[int32] pos) -> Json {
 }
 
 /// TODO: what `parse_bool` does.
-func parse_bool(str s, List[int32] pos) -> Json {
+func parse_bool(str s, mut List[int32] pos) -> Json {
     if (peek(s, pos) == 116) {         // 't'
-        expect_char(s, pos, 116, "true")
-        expect_char(s, pos, 114, "true")
-        expect_char(s, pos, 117, "true")
-        expect_char(s, pos, 101, "true")
+        expect_char(s, mut pos, 116, "true")
+        expect_char(s, mut pos, 114, "true")
+        expect_char(s, mut pos, 117, "true")
+        expect_char(s, mut pos, 101, "true")
         return Json.JBool(true)
     }
-    expect_char(s, pos, 102, "false")
-    expect_char(s, pos, 97, "false")
-    expect_char(s, pos, 108, "false")
-    expect_char(s, pos, 115, "false")
-    expect_char(s, pos, 101, "false")
+    expect_char(s, mut pos, 102, "false")
+    expect_char(s, mut pos, 97, "false")
+    expect_char(s, mut pos, 108, "false")
+    expect_char(s, mut pos, 115, "false")
+    expect_char(s, mut pos, 101, "false")
     return Json.JBool(false)
 }
 
 /// TODO: what `parse_null` does.
-func parse_null(str s, List[int32] pos) -> Json {
-    expect_char(s, pos, 110, "null")
-    expect_char(s, pos, 117, "null")
-    expect_char(s, pos, 108, "null")
-    expect_char(s, pos, 108, "null")
+func parse_null(str s, mut List[int32] pos) -> Json {
+    expect_char(s, mut pos, 110, "null")
+    expect_char(s, mut pos, 117, "null")
+    expect_char(s, mut pos, 108, "null")
+    expect_char(s, mut pos, 108, "null")
     return Json.JNull
 }
 
 /// TODO: what `parse_array` does.
-func parse_array(str s, List[int32] pos, int32 depth) -> Json {
+func parse_array(str s, mut List[int32] pos, int32 depth) -> Json {
     if (depth >= MAX_DEPTH) {
         throw(error("ParseError", "json.parse: nested deeper than {MAX_DEPTH}"))
     }
-    expect_char(s, pos, 91, "'['")
+    expect_char(s, mut pos, 91, "'['")
     List[Json] items = list_new()
-    skip_ws(s, pos)
+    skip_ws(s, mut pos)
     if (peek(s, pos) == 93) {          // empty ']'
-        advance(pos)
+        advance(mut pos)
         return Json.JArr(items)
     }
     bool go = true
     while (go) {
-        items.push(parse_value(s, pos, depth + 1))
-        skip_ws(s, pos)
+        items.push(parse_value(s, mut pos, depth + 1))
+        skip_ws(s, mut pos)
         int32 c = peek(s, pos)
         if (c == 44) {                 // ','
-            advance(pos)
+            advance(mut pos)
         } else if (c == 93) {          // ']'
-            advance(pos)
+            advance(mut pos)
             go = false
         } else {
             throw(error("ParseError", "json.parse: expected ',' or ']' in array"))
@@ -440,31 +440,31 @@ func parse_array(str s, List[int32] pos, int32 depth) -> Json {
 }
 
 /// TODO: what `parse_object` does.
-func parse_object(str s, List[int32] pos, int32 depth) -> Json {
+func parse_object(str s, mut List[int32] pos, int32 depth) -> Json {
     if (depth >= MAX_DEPTH) {
         throw(error("ParseError", "json.parse: nested deeper than {MAX_DEPTH}"))
     }
-    expect_char(s, pos, 123, "'\{'")
+    expect_char(s, mut pos, 123, "'\{'")
     List[Json] entries = list_new()
-    skip_ws(s, pos)
+    skip_ws(s, mut pos)
     if (peek(s, pos) == 125) {         // empty '}'
-        advance(pos)
+        advance(mut pos)
         return Json.JObj(entries)
     }
     bool go = true
     while (go) {
-        skip_ws(s, pos)
-        str key = parse_string(s, pos)
+        skip_ws(s, mut pos)
+        str key = parse_string(s, mut pos)
         entries.push(Json.JStr(key))
-        skip_ws(s, pos)
-        expect_char(s, pos, 58, "':'")
-        entries.push(parse_value(s, pos, depth + 1))
-        skip_ws(s, pos)
+        skip_ws(s, mut pos)
+        expect_char(s, mut pos, 58, "':'")
+        entries.push(parse_value(s, mut pos, depth + 1))
+        skip_ws(s, mut pos)
         int32 c = peek(s, pos)
         if (c == 44) {                 // ','
-            advance(pos)
+            advance(mut pos)
         } else if (c == 125) {         // '}'
-            advance(pos)
+            advance(mut pos)
             go = false
         } else {
             throw(error("ParseError", "json.parse: expected ',' or '\}' in object"))

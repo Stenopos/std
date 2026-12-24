@@ -161,7 +161,7 @@ pub func rng_chance(int64 state, float64 p) -> bool {
 /// The list argument is borrowed, so the reordering persists to the caller; the
 /// returned state must be threaded on for any further draws. Same start state +
 /// same list => same permutation (reproducible shuffles).
-pub func rng_shuffle_i32(List[int32] xs, int64 state) -> int64 {
+pub func rng_shuffle_i32(mut List[int32] xs, int64 state) -> int64 {
     int64 s = state
     int32 i = cast[int32](xs.len()) - 1
     while (i > 0) {

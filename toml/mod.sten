@@ -316,7 +316,7 @@ struct Reader {
     }
 
     /// Record the first error only.
-    func fail_at(str msg) -> void {
+    mut func fail_at(str msg) -> void {
         if (this.doc.error.len() == 0) {
             this.doc.error = "line {this.line}: " + msg
         }
@@ -329,7 +329,7 @@ struct Reader {
 
     /// Record a value of `kind` at `path`, its `closed` flag (see `Toml`) and
     /// the current line.
-    func add(str path, int32 kind, str value, int32 closed) -> void {
+    mut func add(str path, int32 kind, str value, int32 closed) -> void {
         this.doc.paths.push(path)
         this.doc.kinds.push(kind)
         this.doc.values.push(value)
@@ -338,14 +338,14 @@ struct Reader {
     }
 
     /// Spaces and tabs.
-    func skip_blank() -> void {
+    mut func skip_blank() -> void {
         while (this.peek() == ' ' || this.peek() == '\t') {
             this.i += 1
         }
     }
 
     /// Blanks, comments and line breaks (inside arrays, and between lines).
-    func skip_all() -> void {
+    mut func skip_all() -> void {
         bool more = true
         while (more) {
             this.skip_blank()
@@ -368,7 +368,7 @@ struct Reader {
 
     /// After a value or a header: blanks, an optional comment, then the end of
     /// the line or of the document.
-    func end_line() -> void {
+    mut func end_line() -> void {
         this.skip_blank()
         if (this.peek() == '#') {
             while (this.peek() != '\n' && this.peek() != -1) {
@@ -389,7 +389,7 @@ struct Reader {
     }
 
     /// One key: bare (letters, digits, `_`, `-`) or a quoted string.
-    func read_key() -> str {
+    mut func read_key() -> str {
         this.skip_blank()
         int32 c = this.peek()
         if (c == '"' || c == '\'') {
@@ -407,7 +407,7 @@ struct Reader {
     }
 
     /// A dotted key (`a.b."c"`), as path segments.
-    func read_dotted() -> List[str] {
+    mut func read_dotted() -> List[str] {
         List[str] segs = list_new()
         segs.push(toml_key(this.read_key()))
         this.skip_blank()
@@ -422,7 +422,7 @@ struct Reader {
     /// Walk `segs` from `base`, making missing tables implicitly; a segment that
     /// names an array of tables continues in its last element. Returns the
     /// path of the last segment's PARENT, or "" with an error set.
-    func walk(str base, List[str] segs, int32 upto) -> str {
+    mut func walk(str base, List[str] segs, int32 upto) -> str {
         str cur = base
         int32 k = 0
         while (k < upto) {
@@ -447,7 +447,7 @@ struct Reader {
     }
 
     /// `[a.b]` or `[[a.b]]`, positioned on the first '['.
-    func read_header() -> void {
+    mut func read_header() -> void {
         this.i += 1
         bool array = this.peek() == '['
         if (array) {
@@ -502,7 +502,7 @@ struct Reader {
     }
 
     /// `key = value` inside table `base`.
-    func read_pair(str base) -> void {
+    mut func read_pair(str base) -> void {
         List[str] segs = this.read_dotted()
         if (this.failed()) {
             return
@@ -528,7 +528,7 @@ struct Reader {
     }
 
     /// A value, recorded at `path`.
-    func read_value(str path) -> void {
+    mut func read_value(str path) -> void {
         int32 c = this.peek()
         if (c == '"' || c == '\'') {
             str v = this.read_string()
@@ -557,7 +557,7 @@ struct Reader {
     /// Read a decimal integer (sign, `_` between digits; a `0x`/`0o`/`0b`
     /// prefix goes to read_radix) and add it at `path`; records an error for
     /// leading zeros, a float, a date, or a value beyond int64.
-    func read_integer(str path) -> void {
+    mut func read_integer(str path) -> void {
         int64 start = this.i
         str digits = ""
         if (this.peek() == '+' || this.peek() == '-') {
@@ -611,7 +611,7 @@ struct Reader {
 
     /// `0x...`, `0o...` or `0b...`: digits of that base, `_` between them,
     /// up to the largest int64 (TOML's integers are 64-bit and signed).
-    func read_radix(str path) -> void {
+    mut func read_radix(str path) -> void {
         int64 start = this.i
         int32 kind = this.at(1)
         int64 base = 16
@@ -655,7 +655,7 @@ struct Reader {
 
     /// `[v, v, ...]`: elements at path[0], path[1], ... Line breaks, comments
     /// and a trailing comma are allowed.
-    func read_array(str path) -> void {
+    mut func read_array(str path) -> void {
         this.i += 1
         int32 at_index = cast[int32](this.doc.paths.len())
         this.add(path.clone(), TOML_ARRAY, "0", 0)
@@ -685,7 +685,7 @@ struct Reader {
     }
 
     /// `{ k = v, ... }` on one line.
-    func read_inline_table(str path) -> void {
+    mut func read_inline_table(str path) -> void {
         this.i += 1
         this.add(path.clone(), TOML_TABLE, "", 1)
         this.skip_blank()
@@ -710,7 +710,7 @@ struct Reader {
     }
 
     /// A basic ("...") or literal ('...') string on one line.
-    func read_string() -> str {
+    mut func read_string() -> str {
         int32 q = this.peek()
         if (this.at(1) == q && this.at(2) == q) {
             this.fail_at("multi-line strings are not supported")
@@ -745,7 +745,7 @@ struct Reader {
     }
 
     /// An escape in a basic string, positioned on the backslash.
-    func read_escape() -> str {
+    mut func read_escape() -> str {
         int32 e = this.at(1)
         this.i += 2
         if (e == 'n') {
