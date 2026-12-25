@@ -15,6 +15,9 @@
 ///   chmod(path, 0o600)
 ///   str tmp = temp_dir("backup")                  // mode 0700
 ///   int32 old = set_umask(0o077)
+///   with (File f = create(path)) {                // a part at a time,
+///       f.write(line)                             // closed at the block's end
+///   }
 ///
 /// A failure throws, naming the operation, the path and the system's reason:
 /// `read /etc/shadow: permission denied`, `mkdir_all /data/x: no space left
@@ -148,6 +151,120 @@ pub func mkdir_all(str dir, int32 mode) -> void {
     if (fs_mkdir_all(dir, mode) < 0) {
         fail_on("mkdir_all", dir)
     }
+}
+
+/// An open file, read or written a part at a time: `open` reads, `create`
+/// writes a new or emptied file, `open_append` adds to the end of one.
+/// `with (File f = create(path)) { f.write(..) }` closes it when the block
+/// ends, on every path; otherwise call `close()`.
+pub class File {
+    str path
+    int32 fd
+    bytes pending        // read past the last line returned
+
+    /// Write `text`.
+    @cap(File)
+    pub func write(str text) -> void {
+        if (fs_write_fd(this.fd, text) < 0) {
+            fail_on("write", this.path)
+        }
+    }
+
+    /// The next line, without its line break, or null at the end of the
+    /// file. Throws a Utf8Error for a line that is not UTF-8 text.
+    @cap(File)
+    pub mut func read_line() -> str? {
+        bytes nl = "\n".to_bytes()
+        while (true) {
+            int64 at = this.pending.index_of(nl)
+            if (at >= 0) {
+                bytes line = this.pending.slice(0, at)
+                this.pending = this.pending.slice(at + 1, this.pending.len())
+                return text_of(line, this.path)
+            }
+            str more = fs_read_fd(this.fd, 65536)
+            if (more == "") {
+                if (fs_error() != "") {
+                    fail_on("read", this.path)
+                }
+                if (this.pending.len() == 0) {
+                    return null
+                }
+                bytes last = this.pending.slice(0, this.pending.len())
+                this.pending = "".to_bytes()
+                return text_of(last, this.path)
+            }
+            this.pending = this.pending.concat(more.to_bytes())
+        }
+        return null
+    }
+
+    /// Everything from here to the end of the file.
+    @cap(File)
+    pub mut func read_all() -> str {
+        bytes all = this.pending.slice(0, this.pending.len())
+        this.pending = "".to_bytes()
+        bool going = true
+        while (going) {
+            str more = fs_read_fd(this.fd, 65536)
+            if (more == "") {
+                if (fs_error() != "") {
+                    fail_on("read", this.path)
+                }
+                going = false
+            } else {
+                all = all.concat(more.to_bytes())
+            }
+        }
+        return text_of(all, this.path)
+    }
+
+    /// Close the file; closing it again does nothing.
+    @cap(File)
+    pub mut func close() -> void {
+        if (this.fd >= 0) {
+            int32 r = fs_close(this.fd)
+            this.fd = 0 - 1
+            if (r < 0) {
+                fail_on("close", this.path)
+            }
+        }
+    }
+}
+
+/// `raw` as text, or a Utf8Error naming the file.
+func text_of(bytes raw, str path) -> str {
+    if (!raw.is_text()) {
+        throw(error("Utf8Error", "read " + path + ": not UTF-8 text (read_bytes reads any file)"))
+    }
+    return raw.to_str()
+}
+
+@cap(File)
+func open_mode(str path, int32 mode, str op) -> File {
+    int32 fd = fs_open(path, mode)
+    if (fd < 0) {
+        fail_on(op, path)
+    }
+    return File { path: path.clone(), fd: fd, pending: "".to_bytes() }
+}
+
+/// `path`, opened to read.
+@cap(File)
+pub func open(str path) -> File {
+    return open_mode(path, 0, "open")
+}
+
+/// `path`, created (0666 less the umask) or emptied, opened to write.
+@cap(File)
+pub func create(str path) -> File {
+    return open_mode(path, 1, "create")
+}
+
+/// `path`, opened to write at its end (created if missing).
+@cap(File)
+pub func open_append(str path) -> File {
+    return open_mode(path, 2, "open_append")
 }
 
 /// Append `text` to `path`, creating it if needed (0666 less the umask), in
