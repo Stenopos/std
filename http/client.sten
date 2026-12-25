@@ -60,12 +60,14 @@ pub func request(str method, str url) -> ClientRequest {
 
 /// GET `url`.
 @cap(Network)
+@tainted
 pub func get(str url) -> Response {
     return fetch(request("GET", url))
 }
 
 /// POST `body` to `url`.
 @cap(Network)
+@tainted
 pub func post(str url, str content_type, str body) -> Response {
     ClientRequest q = request("POST", url)
     q.headers.push("Content-Type: " + content_type)
@@ -75,6 +77,7 @@ pub func post(str url, str content_type, str body) -> Response {
 
 /// POST a JSON document to `url`.
 @cap(Network)
+@tainted
 pub func post_json(str url, str body) -> Response {
     return post(url, "application/json", body)
 }
@@ -82,6 +85,7 @@ pub func post_json(str url, str body) -> Response {
 /// Send `q` and read the whole response (the connection is closed after it).
 /// Throws when the response is malformed, over q's limits, or ends early.
 @cap(Network)
+@tainted
 pub func fetch(ClientRequest q) -> Response {
     Url u = parse_url(q.url)
     // Nothing the program passes may add lines to the request (request

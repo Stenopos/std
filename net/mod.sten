@@ -109,6 +109,7 @@ pub func accept(Listener l) -> Conn {
 /// Read what has arrived (up to 64 KiB), waiting for at least one byte.
 /// No bytes when the peer has closed the connection. Throws on failure.
 @cap(Network)
+@tainted
 pub func recv(Conn c) -> bytes {
     str got = tcp_read(c.fd)
     if (got == "") {
@@ -123,6 +124,7 @@ pub func recv(Conn c) -> bytes {
 /// recv, waiting at most `ms` milliseconds: null when nothing arrived in
 /// time, no bytes when the peer closed the connection.
 @cap(Network)
+@tainted
 pub func recv_timeout(Conn c, int32 ms) -> bytes? {
     int32 r = tcp_wait(c.fd, ms)
     if (r < 0) {

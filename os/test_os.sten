@@ -6,7 +6,7 @@
 module std.os.tests
 
 import std.testing.{expect, expect_eq, report}
-import std.os.{run, run_ok, argc, arg_at, args, has_flag, program_name}
+import std.os.{run, run_ok, argc, arg_at, args, has_flag, program_name, shell_quote}
 
 /// Check run, run_ok and the argv helpers, and return `report(fails)`.
 @cap(Process)
@@ -31,6 +31,12 @@ func main() -> int32 {
     List[str] rest = args()
     fails += expect_eq(cast[int32](rest.len()), 0, "args() empty under stenopos run")
     fails += expect(!has_flag("--nope"), "has_flag absent -> false")
+
+    // shell_quote: one shell word, whatever it holds; a tainted value
+    // (an argument) reaches `run` through it (ADR-0046 §2.2).
+    fails += expect(shell_quote("a b") == "'a b'", "shell_quote keeps spaces in one word")
+    fails += expect(shell_quote("it's") == "'it'\\''s'", "shell_quote writes a quote as '\\''")
+    fails += expect(run_ok("test " + shell_quote(program_name()) + " = " + shell_quote(arg_at(0))), "a quoted argument reaches the shell as itself")
 
     return report(fails)
 }

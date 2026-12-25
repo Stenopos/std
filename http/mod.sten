@@ -372,6 +372,7 @@ pub struct HttpConn {
     /// something this answered itself (400, 413, 431, 501, and 408 for a
     /// head or body that missed its deadline).
     @cap(Network)
+    @tainted
     pub mut func next() -> Request? {
         if (!this.open) {
             return null
@@ -673,6 +674,27 @@ pub struct Url {
     pub str host
     pub int32 port
     pub str target            // path and query
+}
+
+/// `s` with every byte outside `A-Z a-z 0-9 - _ . ~` written `%XX`: safe to
+/// put in a URL's path or query, whatever it holds (ADR-0046 §2.2's URL
+/// sanitizer).
+@sanitizer
+pub func url_encode(str s) -> str {
+    str hex = "0123456789ABCDEF"
+    List[str] parts = list_new()
+    int64 i = 0
+    while (i < s.len()) {
+        int32 b = s.byte_at(i)
+        bool plain = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
+        if (plain) {
+            parts.push(str_from_byte(b))
+        } else {
+            parts.push("%" + hex.substring(cast[int64](b / 16), cast[int64](b / 16) + 1) + hex.substring(cast[int64](b % 16), cast[int64](b % 16) + 1))
+        }
+        i = i + 1
+    }
+    return parts.join()
 }
 
 /// Split an http:// or https:// URL. Throws for anything else.

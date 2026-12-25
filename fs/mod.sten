@@ -60,6 +60,33 @@ pub func read(str path) -> str? {
     return raw!!.to_str()
 }
 
+/// `read` for a file that came from outside: an upload, a download, a path
+/// someone else chose. Its text is tainted (ADR-0046 §2.2): it can't reach
+/// the shell or SQL without a sanitizer. (A program's own files, such as
+/// its configuration, are trusted: read them with `read`.)
+@cap(File)
+@tainted
+pub func read_untrusted(str path) -> str? {
+    return read(path)
+}
+
+/// The last part of `path`, after its final `/`: a file name that can't
+/// climb out of a directory (`../../etc/passwd` gives `passwd`), so a name
+/// from outside is safe to join onto a directory you chose. `..` and `.` give
+/// "" (ADR-0046 §2.2's path sanitizer).
+@sanitizer
+pub func base_name(str path) -> str {
+    int64 i = path.len()
+    while (i > 0 && path.byte_at(i - 1) != 47) {
+        i = i - 1
+    }
+    str name = path.substring(i, path.len())
+    if (name == ".." || name == ".") {
+        return ""
+    }
+    return name
+}
+
 /// The bytes in `path` (ADR-0044 D4), or null when it doesn't exist. Throws
 /// for any other failure (a directory, no permission...).
 @cap(File)
@@ -79,6 +106,7 @@ pub func read_bytes(str path) -> bytes? {
 /// flushed to disk, renamed over it. A new file gets 0666 less the umask;
 /// an existing one keeps its permissions.
 @cap(File)
+@sink_warn(path)
 pub func write_atomic(str path, str text) -> void {
     if (fs_write_atomic(path, text, 0 - 1) < 0) {
         fail_on("write_atomic", path)
@@ -87,6 +115,7 @@ pub func write_atomic(str path, str text) -> void {
 
 /// write_atomic with the file's permissions set to `mode` (0o600...).
 @cap(File)
+@sink_warn(path)
 pub func write_atomic_mode(str path, str text, int32 mode) -> void {
     if (fs_write_atomic(path, text, mode) < 0) {
         fail_on("write_atomic", path)
@@ -147,6 +176,7 @@ pub func exists(str path) -> bool {
 /// Make directory `dir` and any missing parents, each with `mode`. Nothing
 /// to do if it exists already.
 @cap(File)
+@sink_warn(dir)
 pub func mkdir_all(str dir, int32 mode) -> void {
     if (fs_mkdir_all(dir, mode) < 0) {
         fail_on("mkdir_all", dir)
@@ -257,12 +287,14 @@ pub func open(str path) -> File {
 
 /// `path`, created (0666 less the umask) or emptied, opened to write.
 @cap(File)
+@sink_warn(path)
 pub func create(str path) -> File {
     return open_mode(path, 1, "create")
 }
 
 /// `path`, opened to write at its end (created if missing).
 @cap(File)
+@sink_warn(path)
 pub func open_append(str path) -> File {
     return open_mode(path, 2, "open_append")
 }
@@ -271,6 +303,7 @@ pub func open_append(str path) -> File {
 /// one write: two writers each land whole, and a growing log costs only what
 /// is added.
 @cap(File)
+@sink_warn(path)
 pub func append(str path, str text) -> void {
     if (fs_append(path, text) < 0) {
         fail_on("append", path)
@@ -279,6 +312,7 @@ pub func append(str path, str text) -> void {
 
 /// Rename `from` to `to`, replacing `to`: atomic within one filesystem.
 @cap(File)
+@sink_warn(from, to)
 pub func rename(str from, str to) -> void {
     if (fs_rename(from, to) < 0) {
         throw(error("IoError", "rename " + from + " to " + to + ": " + fs_error()))
@@ -287,6 +321,7 @@ pub func rename(str from, str to) -> void {
 
 /// Remove a file, a link, or an empty directory.
 @cap(File)
+@sink_warn(path)
 pub func remove(str path) -> void {
     if (fs_remove(path) < 0) {
         fail_on("remove", path)
@@ -296,6 +331,7 @@ pub func remove(str path) -> void {
 /// Remove `path` and, if it is a directory, everything in it. Links are
 /// removed, not followed. Nothing to do if it doesn't exist.
 @cap(File)
+@sink_warn(path)
 pub func remove_all(str path) -> void {
     str st = fs_stat(path)
     if (st == "") {
@@ -314,6 +350,7 @@ pub func remove_all(str path) -> void {
 
 /// Set the permission bits of `path` (0o600...).
 @cap(File)
+@sink_warn(path)
 pub func chmod(str path, int32 mode) -> void {
     if (fs_chmod(path, mode) < 0) {
         fail_on("chmod", path)

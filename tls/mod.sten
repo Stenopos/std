@@ -98,6 +98,7 @@ pub func send(TlsConn c, bytes data) -> int32 {
 /// Read what has arrived (up to 64 KiB), waiting for it. No bytes when the
 /// server has closed the connection. Throws on failure.
 @cap(Network)
+@tainted
 pub func recv(TlsConn c) -> bytes {
     str got = tls_read(c.id, 0 - 1)
     if (got == "") {
@@ -112,6 +113,7 @@ pub func recv(TlsConn c) -> bytes {
 /// recv, waiting at most `ms` milliseconds: null when nothing arrived in
 /// time, no bytes when the server closed the connection.
 @cap(Network)
+@tainted
 pub func recv_timeout(TlsConn c, int32 ms) -> bytes? {
     str got = tls_read(c.id, ms)
     if (got == "") {
