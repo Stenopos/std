@@ -1,4 +1,5 @@
-/// std.http: a server and a client in one program. Routing, keep-alive with
+/// std.http: a server and a client in one program. The connection cap
+/// (admit, release), routing, keep-alive with
 /// pipelined requests, HTTP/1.0, queries, the limits (431, 413, a slow client
 /// dropped, 408 for a head or body that trickles in past its deadline),
 /// malformed requests (400), chunked requests and responses, strict framing
@@ -7,7 +8,7 @@
 /// https request to `openssl s_server` when the openssl command is installed.
 module std.http.tests
 
-import std.http.{Request, Response, HttpConn, Limits, Url, serve, limits, text, json, header_of, parse_url, parse_response, parse_request, reason, url_encode}
+import std.http.{Request, Response, HttpConn, Limits, Url, serve, limits, text, json, header_of, parse_url, parse_response, parse_request, reason, url_encode, admit, release}
 import std.http.client.{ClientRequest, get, post, post_json, fetch, request}
 import std.net.{Conn, Listener, listen_on, accept, connect, send, recv, recv_timeout, close}
 import std.tls.{pinned}
@@ -134,6 +135,49 @@ func canned_server(Listener ls) -> void {
     }
 }
 
+/// A server that holds at most one connection: each one admitted is greeted
+/// with "hello\n" and held until the client closes it.
+@cap(Network)
+func capped_server(Listener ls) -> void {
+    atomic[int32] open = atomic(0)
+    while (true) {
+        Conn c = accept(ls)
+        if (admit(open, 1, c)) {
+            spawn hold(c, open)
+        }
+    }
+}
+
+@cap(Network)
+func hold(Conn c, atomic[int32] open) -> void {
+    try {
+        discard send(c, "hello\n".to_bytes())
+        while (recv(c).len() > 0) {
+        }
+    } catch (Error e) {
+    }
+    discard close(c)
+    release(open)
+}
+
+/// The first `want` bytes a new connection to `port` receives (or all it
+/// gets before the server closes or 3 s pass).
+@cap(Network)
+func greeting(Conn c) -> str {
+    str all = ""
+    bool more = true
+    while (more) {
+        bytes? got = recv_timeout(c, 3000)
+        if (got == null || got!!.len() == 0) {
+            more = false
+        } else {
+            all = all + got!!.to_str()
+            more = all.index_of("hello\n") < 0 && all.index_of("connections") < 0
+        }
+    }
+    return all
+}
+
 /// What fetching `url` with these limits throws, or "" when it doesn't.
 @cap(Network)
 func fetch_error(str url, int32 max_header_bytes, int64 max_body_bytes) -> str {
@@ -253,6 +297,23 @@ func main() -> void {
     fails += expect(nf.status == 404, "an unknown path is 404")
     Response q = get(base + "/query?a=1&b=two")
     fails += expect(q.body == "a=1&b=two", "the query: " + q.body)
+
+    // The connection cap: one place, so a second client is turned away
+    // with a 503 while the first holds it, and let in once it has gone.
+    int32 cport = port + 900
+    spawn capped_server(listen_on("127.0.0.1", cport))
+    sleep_ms(50)
+    Conn first = connect("127.0.0.1", cport)
+    fails += expect(greeting(first) == "hello\n", "a capped server admits its first connection")
+    Conn second = connect("127.0.0.1", cport)
+    str turned = greeting(second)
+    fails += expect(turned.starts_with("HTTP/1.1 503 ") && turned.index_of("Retry-After: 1") >= 0, "a connection past the cap is answered 503 and closed: " + turned.split("\r\n").get(0))
+    discard close(second)
+    discard close(first)
+    sleep_ms(100)
+    Conn third = connect("127.0.0.1", cport)
+    fails += expect(greeting(third) == "hello\n", "the place is given back when a connection closes")
+    discard close(third)
 
     str two = raw_exchange(port, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\nGET /query?n=2 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
     fails += expect(two.index_of("HTTP/1.1 200 OK") >= 0 && two.index_of("\r\n\r\nok\n") >= 0 && two.ends_with("\r\n\r\nn=2"), "two pipelined requests on one connection")

@@ -349,6 +349,42 @@ pub func limits() -> Limits {
         head_timeout_ms: 10000, body_timeout_ms: 60000 }
 }
 
+/// A cap on the connections a server holds open at once (review RV-H2).
+/// Without one, enough clients that connect and then send nothing hold a
+/// task each until their read timeout, however many there are. Count the
+/// open connections in an `atomic[int32]` shared by the accept loop and
+/// the handlers:
+///
+///   atomic[int32] open = atomic(0)
+///   while (true) {
+///       Conn c = accept(l)
+///       if (admit(open, 256, c)) {
+///           spawn handle(c, open)       // ends with release(open)
+///       }
+///   }
+///
+/// True when `c` takes one of the `max` places. When they are all taken,
+/// `c` is answered 503 (Retry-After: 1) and closed, and the result is false.
+@cap(Network)
+pub func admit(atomic[int32] open, int32 max, Conn c) -> bool {
+    if (open.fetch_add(1) < max) {
+        return true
+    }
+    discard open.fetch_sub(1)
+    try {
+        discard send(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nRetry-After: 1\r\nContent-Length: 20\r\nConnection: close\r\n\r\ntoo many connections".to_bytes())
+    } catch (Error e) {
+        // The client went away first: nothing to tell it.
+    }
+    discard close(c)
+    return false
+}
+
+/// Give back the place `admit` gave a connection, when it is closed.
+pub func release(atomic[int32] open) -> void {
+    discard open.fetch_sub(1)
+}
+
 /// The time on mono_ms's clock `ms` from now, or 0 (no deadline) when `ms`
 /// is 0 or less.
 func deadline_in(int32 ms) -> int64 {
