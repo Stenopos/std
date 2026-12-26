@@ -388,6 +388,10 @@ func main() -> void {
     fails += expect(tab.body == "I", "a tab in a header value is allowed")
     Response nob = parse_response("HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n".to_bytes(), false, "x")
     fails += expect(nob.status == 204 && nob.body == "", "a 204 has no body, whatever its headers say")
+    // A 1xx too (RFC 9112 6.3), even with a chunked body after it that is not
+    // UTF-8: none of it is this response's (httpfuzz seed 308).
+    Response info = parse_response("HTTP/1.0 104 Whatever\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n;\u{ba}\r\n0\r\n\r\n".to_bytes(), false, "x")
+    fails += expect(info.status == 104 && info.body == "", "a 1xx has no body, whatever its headers say")
 
     // Nothing a program sends may add lines to a message (review RV-C4).
     str split_url = ""
