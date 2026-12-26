@@ -1,0 +1,825 @@
+/// Stenopos standard library — mqtt module
+/// An MQTT 3.1.1 client: connect with a login, publish at QoS 0 or 1 (retained
+/// or not), subscribe, receive with a deadline, keep-alive, and reconnecting
+/// with backoff. Pure Stenopos over std.net; `std.mqtt.tls` adds TLS.
+///
+///   Options o = options("presence")
+///   o.username = "tux"
+///   o.password = secret
+///   Client c = connect("mosquitto", 1883, o)
+///   discard c.subscribe("home/+/motion", 1)
+///   c.publish("home/office/light", b"ON", 1, true)
+///   Message? m = c.next(10000)          // null: nothing within 10 s
+///   c.disconnect()
+///
+/// `next` sends the keep-alive pings while it waits, so a service that calls
+/// it in a loop stays connected; a task waiting in it parks, and the
+/// program's other tasks run. When the connection is lost and
+/// `o.reconnect` is on (the default), the client connects again, at once
+/// and then waiting 1 s, 2 s, 4 s... up to `o.max_backoff_ms` between tries, subscribes again
+/// and sends again any QoS 1 message the broker hadn't acknowledged (marked
+/// as a duplicate). With it off, the loss throws.
+///
+/// Failures throw an MqttError that says why: `mqtt mosquitto:1883: the
+/// broker refused the connection: bad user name or password (4)`, `no
+/// PUBACK within 10000 ms`. A broker that sends something malformed or
+/// larger than `o.max_packet_bytes` is a failure, never a crash.
+///
+/// Not supported: QoS 2 (a QoS 2 subscription is granted as 1 at most;
+/// publishing at QoS 2 throws), MQTT 5. Security: what arrives is untrusted
+/// input, and a password is sent as is: use `std.mqtt.tls` off localhost.
+module std.mqtt
+
+import std.net.{Conn, connect_timeout, send, recv_timeout, close}
+import std.time.{mono_ms, sleep_ms}
+import std.error.{error}
+
+/// How to connect: who the client is, its login, keep-alive and limits.
+pub struct Options {
+    pub str client_id            // unique per broker; "" lets the broker pick (clean sessions only)
+    pub str username             // "" = none
+    pub str password             // "" = none (sent only with a username)
+    pub int32 keep_alive_s       // a ping when idle this long; 0 = none (default 30)
+    pub bool clean_session       // forget subscriptions and queued messages on connect (default true)
+    pub int32 timeout_ms         // for connecting and for each acknowledgement (default 10000)
+    pub bool reconnect           // connect again when the connection is lost (default true)
+    pub int32 max_backoff_ms     // the longest wait between tries (default 60000)
+    pub int64 max_packet_bytes   // the largest packet accepted from the broker (default 1 MiB)
+    pub str will_topic           // "" = no will; else published by the broker if the client vanishes
+    pub bytes will_payload
+    pub int32 will_qos
+    pub bool will_retain
+}
+
+/// The defaults for a client called `client_id`.
+pub func options(str client_id) -> Options {
+    return Options { client_id: client_id, username: "", password: "", keep_alive_s: 30, clean_session: true,
+        timeout_ms: 10000, reconnect: true, max_backoff_ms: 60000, max_packet_bytes: cast[int64](1048576),
+        will_topic: "", will_payload: b"", will_qos: 0, will_retain: false }
+}
+
+/// A message received on a subscription.
+pub struct Message {
+    pub str topic
+    pub bytes payload
+    pub int32 qos
+    pub bool retain               // a retained message, sent because of a new subscription
+    pub bool dup                  // the broker may have sent it before
+}
+
+/// Throw an MqttError.
+func fail_mqtt(str msg) -> void {
+    throw(error("MqttError", msg))
+}
+
+// ---------------------------------------------------------------------------
+// Packets (MQTT 3.1.1, OASIS standard, section 2 and 3)
+// ---------------------------------------------------------------------------
+
+pub const int32 CONNECT = 1
+pub const int32 CONNACK = 2
+pub const int32 PUBLISH = 3
+pub const int32 PUBACK = 4
+pub const int32 SUBSCRIBE = 8
+pub const int32 SUBACK = 9
+pub const int32 UNSUBSCRIBE = 10
+pub const int32 UNSUBACK = 11
+pub const int32 PINGREQ = 12
+pub const int32 PINGRESP = 13
+pub const int32 DISCONNECT = 14
+
+/// A two-byte big-endian length or packet id.
+func u16(int32 n) -> bytes {
+    List[int32] b = list_new()
+    b.push(n / 256)
+    b.push(n % 256)
+    return bytes_of(b)
+}
+
+/// A length-prefixed field (a UTF-8 string or binary data, at most 65535 bytes).
+func field(bytes data, str what) -> bytes {
+    if (data.len() > 65535) {
+        fail_mqtt("the {what} is longer than 65535 bytes")
+    }
+    return u16(cast[int32](data.len())).concat(data)
+}
+
+/// A whole packet: the fixed header (type, flags, remaining length) and `body`.
+pub func packet(int32 kind, int32 flags, bytes body) -> bytes {
+    List[int32] h = list_new()
+    h.push(kind * 16 + flags)
+    int64 left = body.len()
+    if (left > 268435455) {
+        fail_mqtt("a packet is longer than MQTT allows (256 MiB)")
+    }
+    bool more = true
+    while (more) {
+        int32 b = cast[int32](left % 128)
+        left = left / 128
+        if (left > 0) {
+            h.push(b + 128)
+        } else {
+            h.push(b)
+            more = false
+        }
+    }
+    return bytes_of(h).concat(body)
+}
+
+/// Check a topic name for PUBLISH: not empty, no wildcard, no NUL.
+func check_topic(str topic) -> void {
+    if (topic.len() == 0) {
+        fail_mqtt("a topic can't be empty")
+    }
+    int64 i = 0
+    while (i < topic.len()) {
+        int32 c = topic.byte_at(i)
+        if (c == '+' || c == '#') {
+            fail_mqtt("the topic '{topic}' has a wildcard: those are for subscribing")
+        }
+        if (c == 0) {
+            fail_mqtt("a topic can't hold a NUL")
+        }
+        i += 1
+    }
+}
+
+/// Check a topic filter for SUBSCRIBE: `+` fills one whole level, `#` only
+/// ends the filter as a whole level.
+func check_filter(str filter) -> void {
+    if (filter.len() == 0) {
+        fail_mqtt("a topic filter can't be empty")
+    }
+    int64 n = filter.len()
+    int64 i = 0
+    while (i < n) {
+        int32 c = filter.byte_at(i)
+        bool starts = i == 0 || filter.byte_at(i - 1) == '/'
+        bool ends = i + 1 == n || filter.byte_at(i + 1) == '/'
+        if (c == '+' && !(starts && ends)) {
+            fail_mqtt("in '{filter}', '+' must be a whole level")
+        }
+        if (c == '#' && !(starts && i + 1 == n)) {
+            fail_mqtt("in '{filter}', '#' must be the whole last level")
+        }
+        if (c == 0) {
+            fail_mqtt("a topic filter can't hold a NUL")
+        }
+        i += 1
+    }
+}
+
+/// Does `topic` match `filter` (`+` one level, `#` the rest)? A topic that
+/// starts with `$` is matched only by a filter that names it.
+pub func topic_matches(str filter, str topic) -> bool {
+    List[str] f = filter.split("/")
+    List[str] t = topic.split("/")
+    if (topic.len() > 0 && topic.byte_at(0) == '$' && filter.len() > 0 && (filter.byte_at(0) == '+' || filter.byte_at(0) == '#')) {
+        return false
+    }
+    int64 i = 0
+    while (i < f.len()) {
+        if (f.get(i) == "#") {
+            return true
+        }
+        if (i >= t.len()) {
+            return false
+        }
+        if (f.get(i) != "+" && f.get(i) != t.get(i)) {
+            return false
+        }
+        i += 1
+    }
+    return i == t.len()
+}
+
+/// The CONNECT packet for `o`.
+pub func connect_packet(Options o) -> bytes {
+    int32 flags = 0
+    bytes payload = field(o.client_id.to_bytes(), "client id")
+    if (o.will_topic != "") {
+        check_topic(o.will_topic)
+        if (o.will_qos < 0 || o.will_qos > 1) {
+            fail_mqtt("the will's QoS must be 0 or 1")
+        }
+        flags += 4 + o.will_qos * 8
+        if (o.will_retain) {
+            flags += 32
+        }
+        payload = payload.concat(field(o.will_topic.to_bytes(), "will topic")).concat(field(o.will_payload.clone(), "will message"))
+    }
+    if (o.username != "") {
+        flags += 128
+        payload = payload.concat(field(o.username.to_bytes(), "user name"))
+        if (o.password != "") {
+            flags += 64
+            payload = payload.concat(field(o.password.to_bytes(), "password"))
+        }
+    }
+    if (o.clean_session) {
+        flags += 2
+    } else if (o.client_id == "") {
+        fail_mqtt("a session that is kept (clean_session false) needs a client id")
+    }
+    if (o.keep_alive_s < 0 || o.keep_alive_s > 65535) {
+        fail_mqtt("keep_alive_s must be 0 to 65535")
+    }
+    List[int32] v = list_new()
+    v.push(4)                     // protocol level: 3.1.1
+    v.push(flags)
+    bytes head = field(b"MQTT", "protocol name").concat(bytes_of(v)).concat(u16(o.keep_alive_s))
+    return packet(CONNECT, 0, head.concat(payload))
+}
+
+/// The PUBLISH packet; `id` is used only at QoS 1.
+pub func publish_packet(str topic, bytes payload, int32 qos, bool retain, bool dup, int32 id) -> bytes {
+    int32 flags = qos * 2
+    if (retain) {
+        flags += 1
+    }
+    if (dup) {
+        flags += 8
+    }
+    bytes body = field(topic.to_bytes(), "topic")
+    if (qos > 0) {
+        body = body.concat(u16(id))
+    }
+    return packet(PUBLISH, flags, body.concat(payload))
+}
+
+/// Why a broker refused a connection, by CONNACK return code.
+pub func refusal(int32 code) -> str {
+    if (code == 1) { return "unacceptable protocol version (1)" }
+    if (code == 2) { return "client id rejected (2)" }
+    if (code == 3) { return "server unavailable (3)" }
+    if (code == 4) { return "bad user name or password (4)" }
+    if (code == 5) { return "not authorized (5)" }
+    return "code {code}"
+}
+
+/// A packet read from the broker: its type, flags and body.
+pub struct Packet {
+    pub int32 kind
+    pub int32 flags
+    pub bytes body
+}
+
+/// Bytes received, cut into packets.
+pub struct Reader {
+    pub bytes buf
+    pub int64 max_bytes
+
+    /// Add what arrived.
+    pub mut func feed(bytes got) -> void {
+        this.buf = this.buf.concat(got)
+    }
+
+    /// The next whole packet, or null until all of it has arrived. Throws on
+    /// a malformed length or a packet larger than `max_bytes`.
+    pub mut func take() -> Packet? {
+        int64 n = this.buf.len()
+        if (n < 2) {
+            return null
+        }
+        int64 len = 0
+        int64 mul = 1
+        int64 i = 1
+        bool more = true
+        while (more) {
+            if (i >= n) {
+                return null
+            }
+            if (i > 4) {
+                fail_mqtt("the broker sent a packet length longer than 4 bytes")
+            }
+            int32 b = this.buf.get(i)
+            len += cast[int64](b % 128) * mul
+            mul = mul * 128
+            more = b >= 128
+            i += 1
+        }
+        if (len > this.max_bytes) {
+            fail_mqtt("the broker sent a {len}-byte packet, more than the {this.max_bytes} allowed")
+        }
+        if (i + len > n) {
+            return null
+        }
+        int32 first = this.buf.get(0)
+        Packet p = Packet { kind: first / 16, flags: first % 16, body: this.buf.slice(i, i + len) }
+        this.buf = this.buf.slice(i + len, n)
+        return p
+    }
+}
+
+/// A new reader that accepts packets up to `max_bytes`.
+pub func reader(int64 max_bytes) -> Reader {
+    return Reader { buf: b"", max_bytes: max_bytes }
+}
+
+/// The packet id at `at` of `b` (two bytes, big-endian), checked to be there.
+func id_at(bytes b, int64 at) -> int32 {
+    if (b.len() < at + 2) {
+        fail_mqtt("the broker sent a packet too short for its packet id")
+    }
+    return b.get(at) * 256 + b.get(at + 1)
+}
+
+/// The message a PUBLISH packet carries. Throws when it is malformed.
+pub func read_publish(Packet p) -> Message {
+    int32 qos = (p.flags / 2) % 4
+    if (qos > 1) {
+        fail_mqtt("the broker sent a QoS {qos} message: only QoS 0 and 1 are supported")
+    }
+    if (p.body.len() < 2) {
+        fail_mqtt("the broker sent a PUBLISH too short for its topic")
+    }
+    int64 tl = cast[int64](p.body.get(0) * 256 + p.body.get(1))
+    if (p.body.len() < 2 + tl) {
+        fail_mqtt("the broker sent a PUBLISH whose topic runs past its end")
+    }
+    str topic = ""
+    try {
+        topic = p.body.slice(2, 2 + tl).to_str()
+    } catch (Error e) {
+        fail_mqtt("the broker sent a topic that is not UTF-8")
+    }
+    int64 at = 2 + tl
+    if (qos > 0) {
+        at += 2
+        if (p.body.len() < at) {
+            fail_mqtt("the broker sent a PUBLISH too short for its packet id")
+        }
+    }
+    return Message { topic: topic, payload: p.body.slice(at, p.body.len()), qos: qos, retain: p.flags % 2 == 1, dup: p.flags >= 8 }
+}
+
+// ---------------------------------------------------------------------------
+// The connection under a client: TCP, or TLS (opened by std.mqtt.tls)
+// ---------------------------------------------------------------------------
+
+/// A connection to the broker. `tls` is -1 for TCP; for TLS it is the TLS
+/// connection std.mqtt.tls opened. (The TLS calls are made here through the
+/// runtime, so a program that never opens TLS links no OpenSSL.)
+pub struct Link {
+    pub Conn conn
+    pub int32 tls
+
+    /// Send all of `data`. Throws on failure.
+    @cap(Network)
+    pub func put(bytes data) -> void {
+        if (this.tls < 0) {
+            discard send(this.conn, data)
+            return
+        }
+        if (tls_write(this.tls, data.raw) < 0) {
+            throw(error("TlsError", "tls send: " + net_error()))
+        }
+    }
+
+    /// What arrives within `ms` (null: nothing; no bytes: closed). Throws on
+    /// failure.
+    @cap(Network)
+    @tainted
+    pub func get(int32 ms) -> bytes? {
+        if (this.tls < 0) {
+            return recv_timeout(this.conn, ms)
+        }
+        str got = tls_read(this.tls, ms)
+        if (got == "") {
+            str why = net_error()
+            if (why == "timed out") {
+                return null
+            }
+            if (why != "") {
+                throw(error("TlsError", "tls recv: " + why))
+            }
+        }
+        return bytes { raw: got }
+    }
+
+    /// Close it.
+    @cap(Network)
+    pub func shut() -> void {
+        if (this.tls < 0) {
+            discard close(this.conn)
+        } else {
+            discard tls_close(this.tls)
+        }
+    }
+}
+
+/// A TCP link to `host`:`port`, opened within `ms` (the TLS settings are
+/// not used: this is `dial` for a TCP client).
+@cap(Network)
+pub func tcp_link(str host, int32 port, int32 ms, str pin, str ca, bool verify) -> Link {
+    return Link { conn: connect_timeout(host, port, ms), tls: -1 }
+}
+
+// ---------------------------------------------------------------------------
+// The client
+// ---------------------------------------------------------------------------
+
+/// A connected client. Make one with `connect` (or `std.mqtt.tls.connect_tls`).
+pub struct Client {
+    pub str host
+    pub int32 port
+    pub Options opts
+    pub bool session_present     // the broker kept a session from before
+    Link link
+    bool up                      // connected now
+    // How to open a link (TCP, or TLS from std.mqtt.tls): host, port, the
+    // time allowed, and for TLS the pin, the CA file and whether to verify.
+    pub fn(str, int32, int32, str, str, bool)->Link dial
+    Reader rd
+    int32 next_id
+    List[Message] inbox          // received, not yet returned by next()
+    List[int32] acked            // ids acknowledged (PUBACK, SUBACK, UNSUBACK)
+    List[int32] granted          // the QoS a SUBACK granted, beside its id in acked
+    List[int32] pend_ids         // QoS 1 messages not yet acknowledged...
+    List[bytes] pend_pkts        // ...and their packets, to send again
+    List[str] subs               // subscriptions, to make again on reconnect
+    List[int32] sub_qos
+    int64 last_sent              // when a packet was last sent (mono ms)
+    int64 ping_sent              // when an unanswered PINGREQ went (0: none)
+    // For TLS (std.mqtt.tls): the certificate pin, the CA file, and whether
+    // to verify the chain and name.
+    pub str tls_pin
+    pub str tls_ca
+    pub bool tls_verify
+
+    /// "mqtt host:port" for messages.
+    func where() -> str {
+        if (this.host.index_of(":") >= 0) {
+            return "mqtt [" + this.host + "]:{this.port}"
+        }
+        return "mqtt " + this.host + ":{this.port}"
+    }
+
+    /// Send a packet, noting the time (for keep-alive).
+    @cap(Network)
+    mut func put(bytes p) -> void {
+        this.link.put(p)
+        this.last_sent = mono_ms()
+    }
+
+    /// Log in on `link` (just opened): CONNECT, then wait for CONNACK.
+    @cap(Network)
+    pub mut func handshake(Link link) -> void {
+        this.link = link
+        this.rd = reader(this.opts.max_packet_bytes)
+        this.ping_sent = 0
+        this.put(connect_packet(this.opts))
+        int64 deadline = mono_ms() + cast[int64](this.opts.timeout_ms)
+        Packet? got = null
+        while (got == null) {
+            int64 left = deadline - mono_ms()
+            if (left <= 0) {
+                this.link.shut()
+                fail_mqtt(this.where() + ": no CONNACK within {this.opts.timeout_ms} ms")
+            }
+            bytes? b = this.link.get(cast[int32](left))
+            if (b != null) {
+                if (b!!.len() == 0) {
+                    this.link.shut()
+                    fail_mqtt(this.where() + ": the broker closed the connection before accepting it")
+                }
+                this.rd.feed(b!!)
+                got = this.rd.take()
+            }
+        }
+        Packet p = got!!
+        if (p.kind != CONNACK || p.body.len() != 2) {
+            this.link.shut()
+            fail_mqtt(this.where() + ": the broker answered CONNECT with packet type {p.kind}, not CONNACK")
+        }
+        int32 code = p.body.get(1)
+        if (code != 0) {
+            this.link.shut()
+            fail_mqtt(this.where() + ": the broker refused the connection: " + refusal(code))
+        }
+        this.session_present = p.body.get(0) % 2 == 1
+        this.up = true
+    }
+
+    /// A packet id not in use: 1 to 65535.
+    mut func new_id() -> int32 {
+        this.next_id += 1
+        if (this.next_id > 65535) {
+            this.next_id = 1
+        }
+        return this.next_id
+    }
+
+    /// Handle one packet from the broker.
+    @cap(Network)
+    mut func handle(Packet p) -> void {
+        if (p.kind == PUBLISH) {
+            Message m = read_publish(p)
+            if (m.qos == 1) {
+                int32 id = id_at(p.body, 2 + cast[int64](p.body.get(0) * 256 + p.body.get(1)))
+                this.put(packet(PUBACK, 0, u16(id)))
+            }
+            this.inbox.push(m)
+        } else if (p.kind == PUBACK || p.kind == UNSUBACK) {
+            int32 id = id_at(p.body, 0)
+            this.acked.push(id)
+            this.granted.push(0)
+            this.forget(id)
+        } else if (p.kind == SUBACK) {
+            int32 id = id_at(p.body, 0)
+            if (p.body.len() < 3) {
+                fail_mqtt(this.where() + ": the broker sent a SUBACK without a return code")
+            }
+            this.acked.push(id)
+            this.granted.push(p.body.get(2))
+        } else if (p.kind == PINGRESP) {
+            this.ping_sent = 0
+        } else {
+            fail_mqtt(this.where() + ": the broker sent an unexpected packet (type {p.kind})")
+        }
+    }
+
+    /// Drop the QoS 1 message `id` from those waiting for an acknowledgement.
+    mut func forget(int32 id) -> void {
+        int64 i = 0
+        while (i < this.pend_ids.len()) {
+            if (this.pend_ids.get(i) == id) {
+                discard this.pend_ids.remove(i)
+                discard this.pend_pkts.remove(i)
+                return
+            }
+            i += 1
+        }
+    }
+
+    /// Wait up to `ms` (negative: no limit) for packets, handling them and
+    /// sending keep-alive pings; return once `until` says enough arrived, or
+    /// the time is up. A lost connection reconnects (when `opts.reconnect`)
+    /// or throws.
+    @cap(Network)
+    mut func pump(int64 ms, int32 want_id, bool want_msg) -> void {
+        int64 start = mono_ms()
+        while (true) {
+            if (want_msg && this.inbox.len() > 0) {
+                return
+            }
+            if (want_id > 0 && this.acked.index_of(want_id) >= 0) {
+                return
+            }
+            if (!this.up) {
+                this.reconnect()
+            }
+            int64 now = mono_ms()
+            int64 wait = 3600000
+            if (ms >= 0) {
+                wait = start + ms - now
+                if (wait <= 0) {
+                    return
+                }
+            }
+            int64 ka = cast[int64](this.opts.keep_alive_s) * 1000
+            if (ka > 0) {
+                if (this.ping_sent > 0) {
+                    int64 late = this.ping_sent + cast[int64](this.opts.timeout_ms) - now
+                    if (late <= 0) {
+                        this.lost("no PINGRESP within {this.opts.timeout_ms} ms")
+                    } else if (late < wait) {
+                        wait = late
+                    }
+                } else {
+                    // A ping when idle for half the keep-alive: the broker
+                    // drops a client silent for 1.5 times it.
+                    int64 due = this.last_sent + ka / 2 - now
+                    if (due <= 0) {
+                        this.ping_sent = now
+                        this.send_or_lose(packet(PINGREQ, 0, b""))
+                        if (cast[int64](this.opts.timeout_ms) < wait) {
+                            wait = cast[int64](this.opts.timeout_ms)   // then check for the PINGRESP
+                        }
+                    } else if (due < wait) {
+                        wait = due
+                    }
+                }
+            }
+            if (this.up && wait > 0) {
+                bytes? got = null
+                bool broke = false
+                try {
+                    got = this.link.get(cast[int32](wait))
+                } catch (Error e) {
+                    broke = true
+                    this.lost(e.message.clone())
+                }
+                if (!broke && got != null) {
+                    if (got!!.len() == 0) {
+                        this.lost("the broker closed the connection")
+                    } else {
+                        this.rd.feed(got!!)
+                        Packet? p = this.rd.take()
+                        while (p != null) {
+                            this.handle(p!!)
+                            p = this.rd.take()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Send `p`; a failure counts as a lost connection.
+    @cap(Network)
+    mut func send_or_lose(bytes p) -> void {
+        try {
+            this.put(p)
+        } catch (Error e) {
+            this.lost(e.message.clone())
+        }
+    }
+
+    /// The connection is gone: note it (the next wait reconnects), or throw.
+    @cap(Network)
+    mut func lost(str why) -> void {
+        if (this.up) {
+            this.link.shut()
+        }
+        this.up = false
+        if (!this.opts.reconnect) {
+            fail_mqtt(this.where() + ": connection lost: " + why)
+        }
+    }
+
+    /// Connect again: at once, then waiting longer after each failed try
+    /// (1 s, 2 s, 4 s... up to opts.max_backoff_ms); then subscribe again and resend the QoS 1
+    /// messages still unacknowledged.
+    @cap(Network)
+    mut func reconnect() -> void {
+        int64 backoff = 1000
+        while (!this.up) {
+            try {
+                this.handshake(this.open_link())
+            } catch (Error e) {
+                sleep_ms(backoff)
+                backoff = backoff * 2
+                if (backoff > cast[int64](this.opts.max_backoff_ms)) {
+                    backoff = cast[int64](this.opts.max_backoff_ms)
+                }
+            }
+        }
+        int64 i = 0
+        while (i < this.subs.len() && this.up) {
+            int32 id = this.new_id()
+            this.send_or_lose(subscribe_packet(this.subs.get(i), this.sub_qos.get(i), id))
+            i += 1
+        }
+        i = 0
+        while (i < this.pend_pkts.len() && this.up) {
+            this.send_or_lose(this.pend_pkts.get(i).clone())
+            i += 1
+        }
+    }
+
+    /// A new link to the broker, made as the first one was.
+    @cap(Network)
+    pub func open_link() -> Link {
+        return this.dial(this.host, this.port, this.opts.timeout_ms, this.tls_pin, this.tls_ca, this.tls_verify)
+    }
+
+    /// Wait for the acknowledgement of packet `id`; throws if none comes
+    /// within opts.timeout_ms. Returns the QoS a SUBACK granted (0 otherwise).
+    @cap(Network)
+    mut func await_ack(int32 id, str what) -> int32 {
+        this.pump(cast[int64](this.opts.timeout_ms), id, false)
+        int64 at = this.acked.index_of(id)
+        if (at < 0) {
+            fail_mqtt(this.where() + ": no {what} within {this.opts.timeout_ms} ms")
+        }
+        discard this.acked.remove(at)
+        return this.granted.remove(at)
+    }
+
+    /// Publish `payload` on `topic` at `qos` 0 or 1; `retain` asks the broker
+    /// to keep it for later subscribers (an empty retained payload clears
+    /// the topic). At QoS 1 this returns once the broker has acknowledged it.
+    @cap(Network)
+    pub mut func publish(str topic, bytes payload, int32 qos, bool retain) -> void {
+        check_topic(topic)
+        if (qos < 0 || qos > 1) {
+            fail_mqtt("QoS {qos}: only 0 and 1 are supported")
+        }
+        if (!this.up) {
+            this.reconnect()
+        }
+        if (qos == 0) {
+            this.send_or_lose(publish_packet(topic, payload, 0, retain, false, 0))
+            return
+        }
+        int32 id = this.new_id()
+        this.pend_ids.push(id)
+        this.pend_pkts.push(publish_packet(topic, payload.clone(), 1, retain, true, id))
+        this.send_or_lose(publish_packet(topic, payload, 1, retain, false, id))
+        discard this.await_ack(id, "PUBACK")
+    }
+
+    /// Publish text: `publish(topic, text.to_bytes(), qos, retain)`.
+    @cap(Network)
+    pub mut func publish_str(str topic, str text, int32 qos, bool retain) -> void {
+        this.publish(topic, text.to_bytes(), qos, retain)
+    }
+
+    /// Subscribe to `filter` (`+` one level, `#` the rest) at `qos` 0 or 1.
+    /// Returns the QoS the broker granted; throws if it refused. The
+    /// subscription is made again after a reconnect.
+    @cap(Network)
+    pub mut func subscribe(str filter, int32 qos) -> int32 {
+        check_filter(filter)
+        if (qos < 0 || qos > 1) {
+            fail_mqtt("QoS {qos}: only 0 and 1 are supported")
+        }
+        if (!this.up) {
+            this.reconnect()
+        }
+        int32 id = this.new_id()
+        this.send_or_lose(subscribe_packet(filter, qos, id))
+        int32 g = this.await_ack(id, "SUBACK")
+        if (g == 128) {
+            fail_mqtt(this.where() + ": the broker refused the subscription to '{filter}'")
+        }
+        this.subs.push(filter)
+        this.sub_qos.push(qos)
+        return g
+    }
+
+    /// Stop the subscription to `filter`.
+    @cap(Network)
+    pub mut func unsubscribe(str filter) -> void {
+        check_filter(filter)
+        int64 at = this.subs.index_of(filter)
+        if (at >= 0) {
+            discard this.subs.remove(at)
+            discard this.sub_qos.remove(at)
+        }
+        if (!this.up) {
+            this.reconnect()
+        }
+        int32 id = this.new_id()
+        this.send_or_lose(packet(UNSUBSCRIBE, 2, u16(id).concat(field(filter.to_bytes(), "topic filter"))))
+        discard this.await_ack(id, "UNSUBACK")
+    }
+
+    /// The next message received, waiting up to `ms` milliseconds (negative:
+    /// as long as it takes); null when none came in time. Keeps the
+    /// connection alive while it waits.
+    @cap(Network)
+    @tainted
+    pub mut func next(int32 ms) -> Message? {
+        this.pump(cast[int64](ms), 0, true)
+        if (this.inbox.len() == 0) {
+            return null
+        }
+        return this.inbox.remove(0)
+    }
+
+    /// Say goodbye (the broker then drops the will) and close.
+    @cap(Network)
+    pub mut func disconnect() -> void {
+        if (this.up) {
+            try {
+                this.put(packet(DISCONNECT, 0, b""))
+            } catch (Error e) {
+            }
+            this.link.shut()
+        }
+        this.up = false
+        this.opts.reconnect = false
+    }
+
+    /// Is the client connected now?
+    pub func connected() -> bool {
+        return this.up
+    }
+}
+
+/// The SUBSCRIBE packet for one filter.
+func subscribe_packet(str filter, int32 qos, int32 id) -> bytes {
+    List[int32] q = list_new()
+    q.push(qos)
+    return packet(SUBSCRIBE, 2, u16(id).concat(field(filter.to_bytes(), "topic filter")).concat(bytes_of(q)))
+}
+
+/// A client, not yet connected, for `host`:`port`.
+@cap(Network)
+pub func client(str host, int32 port, Options o) -> Client {
+    return Client { host: host, port: port, opts: o, session_present: false, link: Link { conn: Conn { fd: -1 }, tls: -1 },
+        up: false, dial: tcp_link, rd: reader(cast[int64](1048576)), next_id: 0, inbox: list_new(), acked: list_new(),
+        granted: list_new(), pend_ids: list_new(), pend_pkts: list_new(), subs: list_new(), sub_qos: list_new(),
+        last_sent: 0, ping_sent: 0, tls_pin: "", tls_ca: "", tls_verify: false }
+}
+
+/// Connect to the broker at `host`:`port` over TCP and log in as `o` says.
+/// Throws if it can't (the first connection is not retried).
+@cap(Network)
+pub func connect(str host, int32 port, Options o) -> Client {
+    Client c = client(host, port, o)
+    c.handshake(c.open_link())
+    return c
+}

@@ -1,0 +1,419 @@
+/// Tests for std.mqtt: the packet encoding and the reader, topic matching,
+/// and a client against a scripted broker in the same program: login and a
+/// refused login, subscribe and publish at QoS 0 and 1, a refused
+/// subscription, keep-alive pings, a missing PINGRESP, reconnecting (with
+/// the unacknowledged message sent again and the subscriptions made again),
+/// and what is refused before anything is sent.
+module std.mqtt.tests
+
+import std.mqtt.{Client, Options, Message, Packet, Reader, options, connect, packet, publish_packet, reader, read_publish, topic_matches, CONNECT, CONNACK, PUBLISH, PUBACK, SUBSCRIBE, SUBACK, UNSUBSCRIBE, UNSUBACK, PINGREQ, PINGRESP, DISCONNECT}
+import std.net.{Conn, Listener, listen_on, accept, send, recv, close}
+import std.string.{contains}
+import std.time.{mono_ms}
+import std.os.{exit}
+
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}")
+    return 1
+}
+
+/// Is `got` an error message that contains `want`?
+func says(str got, str want, str name) -> int32 {
+    if (got.contains(want)) {
+        return expect(true, name)
+    }
+    println("  FAIL {name}: got '{got}', want it to say '{want}'")
+    return 1
+}
+
+// ---------------------------------------------------------------------------
+// The scripted broker
+// ---------------------------------------------------------------------------
+
+/// Two bytes, big-endian.
+func be16(int32 n) -> bytes {
+    return bytes_of([n / 256, n % 256])
+}
+
+/// The QoS 0/1 PUBLISH of `payload` on `topic` (id 7 at QoS 1).
+func out_publish(str topic, bytes payload, int32 qos) -> bytes {
+    return publish_packet(topic, payload, qos, false, false, 7)
+}
+
+/// The packet id after a PUBLISH's topic.
+func publish_id(Packet p) -> int32 {
+    int64 tl = cast[int64](p.body.get(0) * 256 + p.body.get(1))
+    return p.body.get(2 + tl) * 256 + p.body.get(3 + tl)
+}
+
+/// One client connection. What it does, by topic:
+///   drop/now       close without a PUBACK, unless the message is a DUP
+///   ask/pings      answer on "pings" with how many PINGREQs came
+///   mute/pings     stop answering PINGREQ
+///   anything else  delivered back to the client when it subscribed
+/// A login whose password is "badpass" is refused (code 4); a filter that
+/// starts with "forbidden" is refused (0x80).
+@cap(Network)
+func session(Conn c) -> void {
+    Reader rd = reader(cast[int64](1048576))
+    List[str] subs = list_new()
+    List[int32] qos = list_new()
+    int32 pings = 0
+    bool mute = false
+    bool open = true
+    while (open) {
+        bytes got = b""
+        try {
+            got = recv(c)
+        } catch (Error e) {
+            open = false
+        }
+        if (got.len() == 0) {
+            open = false
+        } else {
+            rd.feed(got)
+            Packet? next = rd.take()
+            while (next != null && open) {
+                Packet p = next!!
+                if (p.kind == CONNECT) {
+                    int32 code = 0
+                    if (p.body.index_of(b"badpass") >= 0) {
+                        code = 4
+                    }
+                    discard send(c, packet(CONNACK, 0, bytes_of([0, code])))
+                    if (code != 0) {
+                        open = false
+                    }
+                } else if (p.kind == SUBSCRIBE) {
+                    int32 id = p.body.get(0) * 256 + p.body.get(1)
+                    int64 fl = cast[int64](p.body.get(2) * 256 + p.body.get(3))
+                    str filter = p.body.slice(4, 4 + fl).to_str()
+                    int32 want = p.body.get(4 + fl)
+                    int32 grant = want
+                    if (filter.contains("forbidden")) {
+                        grant = 128
+                    } else {
+                        subs.push(filter)
+                        qos.push(want)
+                    }
+                    discard send(c, packet(SUBACK, 0, be16(id).concat(bytes_of([grant]))))
+                } else if (p.kind == UNSUBSCRIBE) {
+                    int32 id = p.body.get(0) * 256 + p.body.get(1)
+                    int64 fl = cast[int64](p.body.get(2) * 256 + p.body.get(3))
+                    str filter = p.body.slice(4, 4 + fl).to_str()
+                    int64 at = subs.index_of(filter)
+                    if (at >= 0) {
+                        discard subs.remove(at)
+                        discard qos.remove(at)
+                    }
+                    discard send(c, packet(UNSUBACK, 0, be16(id)))
+                } else if (p.kind == PUBLISH) {
+                    Message m = read_publish(p)
+                    if (m.topic == "drop/now" && !m.dup) {
+                        open = false
+                    } else {
+                        if (m.qos == 1) {
+                            discard send(c, packet(PUBACK, 0, be16(publish_id(p))))
+                        }
+                        if (m.topic == "ask/pings") {
+                            discard send(c, out_publish("pings", "{pings}".to_bytes(), 0))
+                        } else if (m.topic == "mute/pings") {
+                            mute = true
+                        }
+                        int64 i = 0
+                        bool sent = false
+                        while (i < subs.len() && !sent) {
+                            if (topic_matches(subs.get(i), m.topic)) {
+                                int32 q = m.qos
+                                if (qos.get(i) < q) {
+                                    q = qos.get(i)
+                                }
+                                discard send(c, out_publish(m.topic, m.payload.clone(), q))
+                                sent = true
+                            }
+                            i += 1
+                        }
+                    }
+                } else if (p.kind == PINGREQ) {
+                    pings += 1
+                    if (!mute) {
+                        discard send(c, packet(PINGRESP, 0, b""))
+                    }
+                } else if (p.kind == DISCONNECT) {
+                    open = false
+                }
+                if (open) {
+                    next = rd.take()
+                }
+            }
+        }
+    }
+    discard close(c)
+}
+
+/// Accept connections for ever, each in its own task.
+@cap(Network)
+func broker(Listener ls) -> void {
+    while (true) {
+        Conn c = accept(ls)
+        spawn session(c)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The checks
+// ---------------------------------------------------------------------------
+
+/// Packets, the reader and topic filters, with no network.
+func test_packets() -> int32 {
+    int32 fails = 0
+    fails += expect(packet(PINGREQ, 0, b"").equals(b"\xc0\x00"), "PINGREQ is C0 00")
+    fails += expect(packet(DISCONNECT, 0, b"").equals(b"\xe0\x00"), "DISCONNECT is E0 00")
+    List[int32] sizes = [0, 127, 128, 16383, 16384]
+    List[int32] heads = [2, 2, 3, 3, 4]
+    int64 k = 0
+    while (k < sizes.len()) {
+        List[int32] fill = list_new()
+        int32 j = 0
+        while (j < sizes.get(k)) {
+            fill.push(97)
+            j += 1
+        }
+        bytes p = packet(PUBLISH, 0, bytes_of(fill))
+        fails += expect(p.len() == cast[int64](sizes.get(k) + heads.get(k)), "a {sizes.get(k)}-byte body has a {heads.get(k) - 1}-byte length")
+        Reader rd = reader(cast[int64](1048576))
+        int64 i = 0
+        int32 whole = 0
+        while (i < p.len()) {
+            rd.feed(p.slice(i, i + 1))         // one byte at a time
+            Packet? got = rd.take()
+            if (got != null) {
+                whole += 1
+                fails += expect(got!!.body.len() == cast[int64](sizes.get(k)) && i == p.len() - 1, "  and reads back whole, only at its last byte")
+            }
+            i += 1
+        }
+        fails += expect(whole == 1, "  once")
+        k += 1
+    }
+    Reader two = reader(cast[int64](100))
+    two.feed(packet(PINGRESP, 0, b"").concat(packet(PUBACK, 0, be16(258))))
+    Packet? a = two.take()
+    Packet? b = two.take()
+    fails += expect(a != null && a!!.kind == PINGRESP && b != null && b!!.kind == PUBACK && b!!.body.get(1) == 2, "two packets in one read")
+    fails += expect(two.take() == null, "then none")
+    str why = ""
+    try {
+        Reader big = reader(cast[int64](100))
+        big.feed(b"\x30\xc8\x01")               // a 200-byte PUBLISH
+        discard big.take()
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "more than the 100 allowed", "a packet over the limit throws")
+    why = ""
+    try {
+        Reader bad = reader(cast[int64](1048576))
+        bad.feed(b"\x30\xff\xff\xff\xff\x01")
+        discard bad.take()
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "longer than 4 bytes", "a five-byte length throws")
+    Packet q1 = Packet { kind: PUBLISH, flags: 2 + 1 + 8, body: be16(3).concat(b"a/b").concat(be16(9)).concat(b"hi") }
+    Message m = read_publish(q1)
+    fails += expect(m.topic == "a/b" && m.payload.equals(b"hi") && m.qos == 1 && m.retain && m.dup, "read_publish: topic, payload, QoS 1, retain, dup")
+    why = ""
+    try {
+        discard read_publish(Packet { kind: PUBLISH, flags: 0, body: be16(9).concat(b"ab") })
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "runs past its end", "a topic longer than the packet throws")
+    why = ""
+    try {
+        discard read_publish(Packet { kind: PUBLISH, flags: 0, body: be16(2).concat(b"\xff\xfe") })
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "not UTF-8", "a topic that isn't UTF-8 throws")
+    fails += expect(topic_matches("home/+/motion", "home/office/motion"), "+ matches one level")
+    fails += expect(!topic_matches("home/+/motion", "home/a/b/motion"), "+ doesn't match two")
+    fails += expect(topic_matches("home/#", "home/a/b"), "# matches the rest")
+    fails += expect(topic_matches("home/#", "home"), "# matches its parent too")
+    fails += expect(topic_matches("#", "a"), "# alone matches everything")
+    fails += expect(!topic_matches("#", "$SYS/load"), "...but not a $ topic")
+    fails += expect(topic_matches("$SYS/#", "$SYS/load"), "a $ topic named")
+    fails += expect(!topic_matches("a/b", "a/b/c"), "an exact filter is exact")
+    fails += expect(topic_matches("a//b", "a//b"), "an empty level")
+    return fails
+}
+
+/// A client against the broker on `port`.
+@cap(Network)
+func test_client(int32 port) -> int32 {
+    int32 fails = 0
+    Options o = options("tester")
+    o.username = "tux"
+    o.password = "secret"
+    o.timeout_ms = 3000
+    Client c = connect("127.0.0.1", port, o)
+    fails += expect(c.connected() && !c.session_present, "connected, no earlier session")
+    fails += expect(c.subscribe("t/+/x", 1) == 1, "subscribe at QoS 1: granted 1")
+    c.publish("t/a/x", b"hello", 1, false)
+    fails += expect(true, "a QoS 1 publish returns once acknowledged")
+    Message? m = c.next(3000)
+    fails += expect(m != null && m!!.topic == "t/a/x" && m!!.payload.equals(b"hello") && m!!.qos == 1, "the message comes back on the subscription, QoS 1")
+    c.publish_str("t/b/x", "zero", 0, false)
+    Message? z = c.next(3000)
+    fails += expect(z != null && z!!.payload.equals(b"zero") && z!!.qos == 0, "QoS 0 too")
+    c.publish_str("t/a/y", "nobody", 0, false)
+    fails += expect(c.next(300) == null, "no message for a topic not subscribed; next returns null in time")
+    str why = ""
+    try {
+        discard c.subscribe("forbidden/#", 0)
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "refused the subscription to 'forbidden/#'", "a refused subscription throws")
+    c.unsubscribe("t/+/x")
+    c.publish_str("t/a/x", "after", 0, false)
+    fails += expect(c.next(300) == null, "nothing after unsubscribing")
+    why = ""
+    try {
+        c.publish_str("a/+", "x", 0, false)
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "has a wildcard", "publishing to a filter is refused")
+    why = ""
+    try {
+        discard c.subscribe("a/#/b", 0)
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "'#' must be the whole last level", "a # in the middle is refused")
+    why = ""
+    try {
+        discard c.subscribe("a/b+", 0)
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "'+' must be a whole level", "a + inside a level is refused")
+    why = ""
+    try {
+        c.publish_str("a/b", "x", 2, false)
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "only 0 and 1", "QoS 2 is refused")
+    c.disconnect()
+    fails += expect(!c.connected(), "disconnected")
+
+    Options bad = options("bad")
+    bad.username = "tux"
+    bad.password = "badpass"
+    why = ""
+    try {
+        Client nope = connect("127.0.0.1", port, bad.clone())
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "refused the connection: bad user name or password (4)", "a refused login says why")
+    why = ""
+    try {
+        Client none = connect("127.0.0.1", port + 1, bad)
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "connection refused", "no broker: the connect fails")
+    return fails
+}
+
+/// Keep-alive: pings while waiting, and a broker that stops answering them.
+@cap(Network)
+func test_keepalive(int32 port) -> int32 {
+    int32 fails = 0
+    Options o = options("pinger")
+    o.keep_alive_s = 1
+    o.timeout_ms = 600
+    o.reconnect = false
+    Client c = connect("127.0.0.1", port, o)
+    discard c.subscribe("pings", 0)
+    fails += expect(c.next(2600) == null, "waiting 2.6 s with nothing to read")
+    c.publish_str("ask/pings", "", 0, false)
+    Message? m = c.next(3000)
+    if (m != null) {
+        str t = m!!.payload.to_str()
+        fails += expect(t != "0" && t != "1", "the broker saw pings while next waited (it counted {t})")
+    } else {
+        fails += expect(false, "an answer to ask/pings")
+    }
+    c.publish_str("mute/pings", "", 0, false)
+    str why = ""
+    try {
+        discard c.next(5000)
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "no PINGRESP within 600 ms", "a missing PINGRESP is a lost connection")
+    return fails
+}
+
+/// Reconnecting: the broker drops the connection instead of acknowledging.
+@cap(Network)
+func test_reconnect(int32 port) -> int32 {
+    int32 fails = 0
+    Options o = options("phoenix")
+    o.timeout_ms = 3000
+    Client c = connect("127.0.0.1", port, o)
+    discard c.subscribe("r/#", 1)
+    c.publish_str("drop/now", "1", 1, false)     // acknowledged only when sent again as a DUP
+    fails += expect(c.connected(), "connected again after the broker dropped the connection")
+    fails += expect(true, "the unacknowledged message was sent again (as a DUP) and acknowledged")
+    c.publish_str("r/1", "back", 1, false)
+    Message? m = c.next(3000)
+    fails += expect(m != null && m!!.payload.equals(b"back"), "subscribed again: the message arrives")
+    c.disconnect()
+
+    Options once = options("once")
+    once.timeout_ms = 3000
+    once.reconnect = false
+    Client d = connect("127.0.0.1", port, once)
+    str why = ""
+    try {
+        d.publish_str("drop/now", "1", 1, false)
+    } catch (Error e) {
+        why = e.message.clone()
+    }
+    fails += says(why, "connection lost", "with reconnect off, the loss throws")
+    return fails
+}
+
+/// Run every group; print PASS and exit 0, or the failure count and exit 1.
+@cap(Network)
+@cap(Process)
+func main() -> void {
+    int32 port = 21000 + cast[int32](mono_ms() % 500) * 2
+    spawn broker(listen_on("127.0.0.1", port))
+    int32 fails = 0
+    println("packets:")
+    fails += test_packets()
+    println("client:")
+    fails += test_client(port)
+    println("keep-alive:")
+    fails += test_keepalive(port)
+    println("reconnect:")
+    fails += test_reconnect(port)
+    if (fails == 0) {
+        println("PASS")
+        exit(0)
+    }
+    println("FAIL: {fails}")
+    exit(1)
+}

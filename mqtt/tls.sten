@@ -1,0 +1,35 @@
+/// Stenopos standard library — mqtt.tls module
+/// MQTT over TLS: `connect_tls` is `std.mqtt.connect` with the broker's
+/// certificate checked as std.tls does (`verified()` or `pinned(sha256)`).
+/// The returned Client is the same as over TCP, and reconnects over TLS.
+///
+///   Client c = connect_tls("broker.lan", 8883, verified(), options("presence"))
+///
+/// A separate module so that a program using MQTT over TCP only does not
+/// link OpenSSL (std.tls, ADR-0046 §2.3).
+module std.mqtt.tls
+
+import std.mqtt.{Client, Options, Link, client}
+import std.net.{Conn}
+import std.tls.{TlsOptions, TlsConn, connect_timeout}
+
+/// `dial` for TLS: a TLS link to `host`:`port`, checked as the pin, the CA
+/// file and `verify` say, opened within `ms`.
+@cap(Network)
+func tls_link(str host, int32 port, int32 ms, str pin, str ca, bool verify) -> Link {
+    TlsConn t = connect_timeout(host, port, TlsOptions { verify: verify, ca_file: ca, pin_sha256: pin }, ms)
+    return Link { conn: Conn { fd: -1 }, tls: t.id }
+}
+
+/// Connect to the broker at `host`:`port` over TLS, checking its certificate
+/// as `t` says, and log in as `o` says. Throws if it can't.
+@cap(Network)
+pub func connect_tls(str host, int32 port, TlsOptions t, Options o) -> Client {
+    Client c = client(host, port, o)
+    c.dial = tls_link
+    c.tls_pin = t.pin_sha256.clone()
+    c.tls_ca = t.ca_file.clone()
+    c.tls_verify = t.verify
+    c.handshake(c.open_link())
+    return c
+}
