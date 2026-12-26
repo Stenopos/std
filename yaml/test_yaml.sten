@@ -1,0 +1,324 @@
+/// Tests for std.yaml: a configuration file of the shape real ones have,
+/// block and flow collections, scalar types, quoting and escapes, paths, and
+/// the documents it refuses (each with the line it names).
+module std.yaml.tests
+
+import std.string.{contains, repeat_str, join}
+import std.yaml.{Yaml, parse_yaml, yaml_key, has, at, get_str, get_int, get_float, get_bool, count, keys}
+
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}")
+    return 1
+}
+
+/// Like `expect`, for `got == want`; a failure prints both strings.
+func expect_str(str got, str want, str name) -> int32 {
+    if (got == want) {
+        return expect(true, name)
+    }
+    println("  FAIL {name}: got '{got}', want '{want}'")
+    return 1
+}
+
+/// The string at `path`, or "<none>".
+func s(Yaml d, str path) -> str {
+    return get_str(d, path) ?? "<none>"
+}
+
+/// The integer at `path`, or -999.
+func n(Yaml d, str path) -> int64 {
+    return get_int(d, path) ?? -999
+}
+
+/// The boolean at `path` as 1/0, or -1 when it isn't one.
+func b(Yaml d, str path) -> int32 {
+    bool? v = get_bool(d, path)
+    if (v == null) {
+        return -1
+    }
+    if (v!!) {
+        return 1
+    }
+    return 0
+}
+
+/// Is the value at `path` null (and present)?
+func is_null(Yaml d, str path) -> bool {
+    if (!has(d, path)) {
+        return false
+    }
+    match (at(d, path)) {
+        case Yaml.YNull: return true
+        case _: return false
+    }
+    return false
+}
+
+/// Is the value at `path` a string (so not converted to a number or bool)?
+func is_str(Yaml d, str path) -> bool {
+    return get_str(d, path) != null
+}
+
+/// The error `src` is refused with, or "" when it is read.
+func refusal(str src) -> str {
+    try {
+        Yaml v = parse_yaml(src)
+    } catch (Error e) {
+        return e.message.clone()
+    }
+    return ""
+}
+
+/// Is `src` refused with a message that contains `want`?
+func refused(str src, str want, str name) -> int32 {
+    str got = refusal(src)
+    if (got.len() > 0 && got.contains(want)) {
+        return expect(true, name)
+    }
+    println("  FAIL {name}: got '{got}', want it to say '{want}'")
+    return 1
+}
+
+/// A home-automation configuration of the kind std.yaml is for.
+const str HOME = "# The house: rooms, people and panels.
+---
+home: \{name: Example House, units: imperial, price: 0.15, currency: $\}
+admin:
+  allow_from: [127.0.0.1/32, '::1/128']
+rooms:
+  office: \{name: Office\}
+  living_room: \{name: Living Room\}   # a comment after a value
+users:
+  alice:
+    name: Alice
+    role: admin
+    devices: ['f4:5c:89:aa:00:01']
+  bob: \{name: Bob, role: child\}
+  carol:
+    name: Carol
+    sign_in:
+    - [rfid]
+panels:
+  kitchen-panel:
+    room: kitchen
+    sign_in: [admin, parent, child]
+    slots: \{front_door: living_room/front_door_lock, doorbell: cameras/front\}
+scenes:
+  movie_night:
+    name: Movie night
+    actions:
+    - device: living_room/lamps
+      set: \{state: 'ON', brightness: 50\}
+    - device: living_room/strip
+      set:
+        state: 'ON'
+        brightness: 90
+        color: \{hex: '#5B4BFF'\}
+    - device: living_room/shade
+      set: \{position: 0\}
+automations:
+  away:
+    enabled: false
+    when:
+      - after: 22:30
+        days: [mon, tue,
+               wed]
+"
+
+/// The configuration above, read and looked up.
+func test_config() -> int32 {
+    int32 fails = 0
+    Yaml d = parse_yaml(HOME)
+    fails += expect_str(s(d, "home.name"), "Example House", "a flow map value with a space")
+    fails += expect((get_float(d, "home.price") ?? -999.0) == 0.15, "0.15 is the float 0.15")
+    fails += expect_str(s(d, "home.currency"), "$", "a plain $")
+    fails += expect_str(s(d, "admin.allow_from[0]"), "127.0.0.1/32", "a network in a flow list")
+    fails += expect_str(s(d, "admin.allow_from[1]"), "::1/128", "a quoted value with colons")
+    fails += expect_str(s(d, "rooms.living_room.name"), "Living Room", "a comment after a flow map")
+    fails += expect_str(s(d, "users.alice.devices[0]"), "f4:5c:89:aa:00:01", "a quoted MAC address")
+    fails += expect_str(s(d, "users.bob.role"), "child", "a flow map as a value")
+    fails += expect_str(s(d, "users.carol.sign_in[0][0]"), "rfid", "a flow list in a block list")
+    fails += expect(count(d, "users.carol.sign_in") == 1, "the block list at its key's indentation")
+    fails += expect_str(s(d, "panels.kitchen-panel.slots.front_door"), "living_room/front_door_lock", "a key with a dash")
+    fails += expect(count(d, "panels.kitchen-panel.sign_in") == 3, "three roles")
+    fails += expect(count(d, "scenes.movie_night.actions") == 3, "three actions")
+    fails += expect_str(s(d, "scenes.movie_night.actions[0].device"), "living_room/lamps", "a map that starts on a list item's line")
+    fails += expect_str(s(d, "scenes.movie_night.actions[0].set.state"), "ON", "'ON' stays a string")
+    fails += expect(n(d, "scenes.movie_night.actions[0].set.brightness") == 50, "a flow map's integer")
+    fails += expect(n(d, "scenes.movie_night.actions[1].set.brightness") == 90, "a block map under a list item")
+    fails += expect_str(s(d, "scenes.movie_night.actions[1].set.color.hex"), "#5B4BFF", "a quoted # is not a comment")
+    fails += expect(n(d, "scenes.movie_night.actions[2].set.position") == 0, "the third action")
+    fails += expect(b(d, "automations.away.enabled") == 0, "false")
+    fails += expect_str(s(d, "automations.away.when[0].after"), "22:30", "22:30 is a string (no sexagesimal)")
+    fails += expect(count(d, "automations.away.when[0].days") == 3, "a flow list over two lines")
+    fails += expect_str(s(d, "automations.away.when[0].days[2]"), "wed", "its last element")
+    List[str] top = keys(d, "")
+    fails += expect(top.len() == 7, "seven top-level keys")
+    fails += expect_str(join(top, ","), "home,admin,rooms,users,panels,scenes,automations", "in document order")
+    fails += expect(!has(d, "rooms.attic"), "a missing key")
+    fails += expect(!has(d, "scenes.movie_night.actions[3]"), "an index past the end")
+    fails += expect(!has(d, "home.name.first"), "a key under a string")
+    fails += expect(get_str(d, "home.price") == null, "a float is not a string")
+    fails += expect(count(d, "home.name") == -1, "count of a string")
+    return fails
+}
+
+/// Plain scalars under the YAML 1.2 core schema.
+func test_types() -> int32 {
+    int32 fails = 0
+    Yaml d = parse_yaml("a: 12\nb: -3\nc: +7\nd: 0x1f\ne: 0o17\nf: 1.5\ng: .5\nh: 2e3\ni: -1.25E-2\nj: true\nk: False\nl: ~\nm: null\nn:\no: yes\np: on\nq: 1.10.3\nr: 0x\ns: 9223372036854775807\nt: -9223372036854775808\nu: 007\nv: 1_000\nw: 3.\nx: 0.000001\ny: 12345678901234.5\nz: -0.0\n")
+    fails += expect(n(d, "a") == 12, "12")
+    fails += expect(n(d, "b") == -3, "-3")
+    fails += expect(n(d, "c") == 7, "+7")
+    fails += expect(n(d, "d") == 31, "0x1f")
+    fails += expect(n(d, "e") == 15, "0o17")
+    fails += expect((get_float(d, "f") ?? -999.0) == 1.5, "1.5")
+    fails += expect((get_float(d, "g") ?? -999.0) == 0.5, ".5")
+    fails += expect((get_float(d, "h") ?? -999.0) == 2000.0, "2e3")
+    fails += expect((get_float(d, "i") ?? -999.0) == -0.0125, "-1.25E-2")
+    fails += expect(b(d, "j") == 1, "true")
+    fails += expect(b(d, "k") == 0, "False")
+    fails += expect(is_null(d, "l"), "~ is null")
+    fails += expect(is_null(d, "m"), "null is null")
+    fails += expect(is_null(d, "n"), "an empty value is null")
+    fails += expect_str(s(d, "o"), "yes", "yes is a string (YAML 1.2)")
+    fails += expect_str(s(d, "p"), "on", "on is a string")
+    fails += expect_str(s(d, "q"), "1.10.3", "a version is a string")
+    fails += expect_str(s(d, "r"), "0x", "0x alone is a string")
+    fails += expect(n(d, "s") == 9223372036854775807, "the largest int64")
+    fails += expect(n(d, "t") == -9223372036854775807 - 1, "the smallest int64")
+    fails += expect(n(d, "u") == 7, "007")
+    fails += expect_str(s(d, "v"), "1_000", "1_000 is a string (YAML 1.2)")
+    fails += expect((get_float(d, "w") ?? -999.0) == 3.0, "3.")
+    fails += expect((get_float(d, "x") ?? -999.0) == 0.000001, "0.000001")
+    fails += expect((get_float(d, "y") ?? -999.0) == 12345678901234.5, "15 significant digits")
+    fails += expect((get_float(d, "z") ?? -999.0) == 0.0, "-0.0")
+    fails += expect((get_float(d, "a") ?? -999.0) == 12.0, "an integer read as a float")
+    fails += expect(get_int(d, "f") == null, "a float is not an integer")
+    return fails
+}
+
+/// Quoted scalars, escapes, keys, and plain text that looks like syntax.
+func test_strings() -> int32 {
+    int32 fails = 0
+    Yaml d = parse_yaml("a: 'it''s'\nb: \"tab\\there\\nline\"\nc: \"\\x41\\u00e9\\U0001F600\"\nd: \"quote \\\" and \\\\\"\ne: it's plain\nf: 'true'\ng: \"12\"\nh: a#b\ni: url http://x/y?z=1\n\"quoted key\": 1\n'single': 2\nj: ''\nk: \"\"\nl: café\n")
+    fails += expect_str(s(d, "a"), "it's", "'' in single quotes")
+    fails += expect_str(s(d, "b"), "tab\there\nline", "\\t and \\n")
+    fails += expect_str(s(d, "c"), "Aé😀", "\\x, \\u and \\U")
+    fails += expect_str(s(d, "d"), "quote \" and \\", "\\\" and \\\\")
+    fails += expect_str(s(d, "e"), "it's plain", "an apostrophe in plain text")
+    fails += expect_str(s(d, "f"), "true", "a quoted true is a string")
+    fails += expect_str(s(d, "g"), "12", "a quoted number is a string")
+    fails += expect_str(s(d, "h"), "a#b", "# without a blank before it is text")
+    fails += expect_str(s(d, "i"), "url http://x/y?z=1", "a URL in plain text")
+    fails += expect(n(d, "\"quoted key\"") == 1, "a double-quoted key")
+    fails += expect(n(d, "single") == 2, "a single-quoted key")
+    fails += expect_str(s(d, "j"), "", "an empty single-quoted string")
+    fails += expect_str(s(d, "k"), "", "an empty double-quoted string")
+    fails += expect_str(s(d, "l"), "café", "UTF-8 in plain text")
+    Yaml e = parse_yaml("\"a.b\": 1\n\"x[0]\": \{\"y\": 2\}\n")
+    fails += expect_str(yaml_key("a.b"), "\"a.b\"", "yaml_key quotes a dot")
+    fails += expect_str(yaml_key("living_room/lamp"), "living_room/lamp", "yaml_key leaves a plain key")
+    fails += expect(n(e, yaml_key("a.b")) == 1, "a key with a dot, by yaml_key")
+    fails += expect(n(e, yaml_key("x[0]") + ".y") == 2, "a key with brackets")
+    return fails
+}
+
+/// Shapes of documents: nesting, flow, the top level, line endings.
+func test_shapes() -> int32 {
+    int32 fails = 0
+    Yaml l = parse_yaml("- a\n- - b\n  - c\n-\n  k: v\n- \{x: 1, y\}\n- []\n- \{\}\n-\n")
+    fails += expect(count(l, "") == 7, "a top-level list of seven")
+    fails += expect_str(s(l, "[0]"), "a", "its first")
+    fails += expect_str(s(l, "[1][1]"), "c", "a list in a list on one line")
+    fails += expect_str(s(l, "[2].k"), "v", "a map below a lone -")
+    fails += expect(is_null(l, "[3].y"), "a flow map key with no value")
+    fails += expect(count(l, "[4]") == 0, "[]")
+    fails += expect(count(l, "[5]") == 0, "\{\}")
+    fails += expect(is_null(l, "[6]"), "a lone - is null")
+    Yaml crlf = parse_yaml("a: 1\r\nb:\r\n  - x\r\n")
+    fails += expect(n(crlf, "a") == 1 && s(crlf, "b[0]") == "x", "CRLF line endings")
+    Yaml sib = parse_yaml("a:\n- 1\n- 2\nb:\n- 3\nc: 4\n")
+    fails += expect(count(sib, "a") == 2 && n(sib, "b[0]") == 3 && n(sib, "c") == 4, "lists at their keys' indentation, then a sibling key")
+    Yaml deep = parse_yaml("a:\n    b:\n        c: [1, [2, \{d: [3]\}]]\n")
+    fails += expect(n(deep, "a.b.c[1][1].d[0]") == 3, "nested flow inside block")
+    Yaml empty = parse_yaml("# only a comment\n\n")
+    fails += expect(is_null(empty, ""), "an empty document is null")
+    Yaml scalar = parse_yaml("  hello world  \n")
+    fails += expect_str(s(scalar, ""), "hello world", "a top-level scalar")
+    Yaml multi = parse_yaml("list: [\n  one,   # first\n  two,\n]\n")
+    fails += expect(count(multi, "list") == 2, "a flow list over lines, with a comment and a trailing comma")
+    Yaml colon = parse_yaml("time: 12:30\nwin: C:\\dir\n")
+    fails += expect_str(s(colon, "time"), "12:30", "a colon not followed by a blank")
+    fails += expect_str(s(colon, "win"), "C:\\dir", "a path with a colon")
+    return fails
+}
+
+/// Documents std.yaml refuses: each throws a ParseError naming the line.
+func test_refused() -> int32 {
+    int32 fails = 0
+    fails += refused("a: &x 1\nb: *x\n", "line 1: anchors", "an anchor")
+    fails += refused("a: *x\n", "aliases", "an alias")
+    fails += refused("a: !!str 1\n", "tags", "a tag")
+    fails += refused("a: |\n  text\n", "block scalars", "a literal block scalar")
+    fails += refused("a: >\n  text\n", "block scalars", "a folded block scalar")
+    fails += refused("? a\n: b\n", "complex keys", "a complex key")
+    fails += refused("a: 1\n---\nb: 2\n", "line 2: only one document", "two documents")
+    fails += refused("a: 1\na: 2\n", "line 2: the key 'a' appears twice", "a duplicate key")
+    fails += refused("a: \{x: 1, x: 2\}\n", "appears twice", "a duplicate flow key")
+    fails += refused("a:\n\tb: 1\n", "line 2: a tab in indentation", "a tab")
+    fails += refused("a: b\n  c\n", "line 2: a value can't continue", "a value over two lines")
+    fails += refused("a: [1, 2\nb: 3\n", "never closed", "an unclosed flow list")
+    fails += refused("a: 'open\n", "line 1: a quoted string must end", "an unclosed quote")
+    fails += refused("a: 99999999999999999999\n", "outside int64", "an integer too large")
+    fails += refused("a: .inf\n", "infinity", ".inf")
+    fails += refused("a: 1.2345678901234567\n", "can't be read exactly", "a float with too many digits")
+    fails += refused("a: 1e300\n", "can't be read exactly", "a float out of the exact range")
+    fails += refused("a: b: c\n", "inside a plain value", "a ': ' in a plain value")
+    fails += refused("a:\n  - 1\n  b: 2\n", "line 3: a 'key: value' where a list item", "a key after list items")
+    fails += refused("a: 1\n b: 2\n", "line 2", "a key indented under a value")
+    fails += refused("a: [x: 1]\n", "inside [ ]", "a pair inside a flow list")
+    fails += refused("a: \"\\q\"\n", "unknown escape", "an unknown escape")
+    fails += refused("a: \"\\u12\"\n", "hex digits", "a short \\u escape")
+    fails += refused("a: \"\\uD800\"\n", "not a character", "a surrogate escape")
+    fails += refused("a: [1, 2] x\n", "unexpected text after the value", "text after a flow list")
+    fails += refused("  a: 1\nb: 2\n", "indented less than the first", "a line left of the first")
+    // Deep nesting is an error, not a stack overflow.
+    str bomb = "a: " + repeat_str("[", 600) + repeat_str("]", 600) + "\n"
+    fails += refused(bomb, "nested deeper than", "600 nested flow lists")
+    List[str] lines = list_new()
+    int32 k = 0
+    while (k < 600) {
+        lines.push(repeat_str(" ", k) + "- ")
+        k += 1
+    }
+    fails += refused(join(lines, "\n") + "x\n", "nested deeper than", "600 nested block lists")
+    return fails
+}
+
+/// Run every group; print PASS and return 0, or print the failure count and
+/// return 1.
+func main() -> int32 {
+    int32 fails = 0
+    println("config:")
+    fails += test_config()
+    println("types:")
+    fails += test_types()
+    println("strings:")
+    fails += test_strings()
+    println("shapes:")
+    fails += test_shapes()
+    println("refused:")
+    fails += test_refused()
+    if (fails == 0) {
+        println("PASS")
+        return 0
+    }
+    println("FAIL: {fails}")
+    return 1
+}

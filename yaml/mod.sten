@@ -1,0 +1,1216 @@
+/// Stenopos standard library — yaml module
+/// A YAML reader for configuration files: the part of YAML 1.2 that
+/// configuration uses, read into a value tree. Pure Stenopos, no FFI.
+///
+/// Read:
+///   - block maps (`key: value`) and block lists (`- item`), nested by
+///     indentation (spaces; a tab in indentation is an error), including a
+///     list written at its key's own indentation and a map that starts on a
+///     list item's line (`- device: lamp`);
+///   - flow lists and maps (`[a, b]`, `{name: Office, floor: 1}`), nested,
+///     and over several lines;
+///   - plain, 'single-quoted' and "double-quoted" scalars (with `\n`, `\t`,
+///     `\"`, `\\`, `\xNN`, `\uNNNN`, `\UNNNNNNNN` and YAML's other escapes);
+///   - comments, and one leading `---`.
+///
+/// A plain scalar's type follows the YAML 1.2 core schema: `null`, `~` (and
+/// an empty value) are null; `true`/`false` are booleans (`yes`, `no`, `on`
+/// and `off` are strings, as YAML 1.2 says); `12`, `-3`, `0x1f` and `0o17`
+/// are integers; `1.5`, `.5`, `2e3` and `-1.25E-2` are floats; anything else
+/// is a string. A quoted scalar is always a string. A map key is always
+/// a string.
+///
+/// Refused with an error that names the line, rather than misread: anchors
+/// and aliases (`&a`, `*a`), tags (`!x`), block scalars (`|`, `>`), complex
+/// keys (`? `), more than one document, a value that continues on the next
+/// line, a key that appears twice in one map, an integer outside int64,
+/// `.inf` and `.nan`, and a float that can't be read exactly (more than 15
+/// significant digits or a power of ten past 22: quote it).
+///
+/// Look values up with paths: `get_str(doc, "rooms.office.name")`,
+/// `get_int(doc, "scenes.dinner.actions[0].set.brightness")`; `keys`, `count`
+/// and `has` for maps and lists. A key with `.`, `[`, `]` or `"` in it goes in
+/// a path quoted: `yaml_key("living_room/lamp")` is unchanged, `yaml_key("a.b")`
+/// is `"a.b"`.
+///
+/// Security note: a parsed document is untrusted input. Nesting deeper than
+/// MAX_DEPTH is an error, not a stack overflow; malformed input throws a
+/// ParseError, never aborts.
+module std.yaml
+
+import std.string.{from_code_point, trim, trim_end}
+import std.error.{error}
+
+/// The deepest nesting of lists and maps `parse_yaml` accepts.
+pub const int32 MAX_DEPTH = 512
+
+/// A YAML value: null, a boolean, an integer, a float, a string, a list (its
+/// elements) or a map (alternating key strings and values, in the order the
+/// document wrote them).
+pub enum Yaml : int32 {
+    YNull
+    YBool(bool)
+    YInt(int64)
+    YFloat(float64)
+    YStr(str)
+    YList(List[Yaml])
+    YMap(List[Yaml])
+}
+
+/// Throw a ParseError for `line`.
+func fail_line(int32 line, str msg) -> void {
+    throw(error("ParseError", "yaml: line {line}: {msg}"))
+}
+
+/// Is `c` a space or a tab?
+func is_blank(int32 c) -> bool {
+    return c == ' ' || c == '\t'
+}
+
+/// Can a quote at `i` of `t` open a quoted scalar? Only where a token starts:
+/// at the start, or after a blank or a flow indicator. (`it's` is plain text.)
+func quote_opens(str t, int64 i) -> bool {
+    if (i == 0) {
+        return true
+    }
+    int32 p = t.byte_at(i - 1)
+    return is_blank(p) || p == '[' || p == '{' || p == ','
+}
+
+/// The end of the quoted scalar that opens at `i` (the index after its closing
+/// quote), or -1 when it doesn't close on this line.
+func quoted_end(str t, int64 i) -> int64 {
+    int32 q = t.byte_at(i)
+    int64 n = t.len()
+    int64 k = i + 1
+    while (k < n) {
+        int32 c = t.byte_at(k)
+        if (q == '"' && c == '\\') {
+            k += 2
+        } else if (c == q) {
+            if (q == '\'' && k + 1 < n && t.byte_at(k + 1) == '\'') {
+                k += 2                     // '' is a quote inside '...'
+            } else {
+                return k + 1
+            }
+        } else {
+            k += 1
+        }
+    }
+    return -1
+}
+
+/// One line with its comment removed (a `#` at the start or after a blank,
+/// outside quotes) and trailing blanks trimmed. Also counts unclosed flow
+/// brackets into `open` (its one element). An unclosed quote is an error.
+func strip_line(str t, int32 line, mut List[int32] open) -> str {
+    int64 n = t.len()
+    int64 i = 0
+    int64 end = n
+    int32 depth = open.get(0)
+    while (i < n) {
+        int32 c = t.byte_at(i)
+        if ((c == '"' || c == '\'') && quote_opens(t, i)) {
+            int64 e = quoted_end(t, i)
+            if (e < 0) {
+                fail_line(line, "a quoted string must end on the line it starts")
+            }
+            i = e
+        } else if (c == '#' && (i == 0 || is_blank(t.byte_at(i - 1)))) {
+            end = i
+            i = n
+        } else {
+            if (c == '[' || c == '{') {
+                depth += 1
+            } else if ((c == ']' || c == '}') && depth > 0) {
+                depth -= 1
+            }
+            i += 1
+        }
+    }
+    open.set(0, depth)
+    return trim_end(t.substring(0, end))
+}
+
+/// Is `t` a block list entry (`-` alone or `- ` and more)?
+func is_entry(str t) -> bool {
+    if (t.len() == 0 || t.byte_at(0) != '-') {
+        return false
+    }
+    return t.len() == 1 || is_blank(t.byte_at(1))
+}
+
+/// The index of the `:` that ends a block map key on `t` (one followed by a
+/// blank or the end of the line, outside quotes and brackets), or -1 when `t`
+/// is not `key: value`.
+func key_colon(str t) -> int64 {
+    int64 n = t.len()
+    if (n == 0 || t.byte_at(0) == '[' || t.byte_at(0) == '{') {
+        return -1
+    }
+    int64 i = 0
+    int32 depth = 0
+    while (i < n) {
+        int32 c = t.byte_at(i)
+        if ((c == '"' || c == '\'') && quote_opens(t, i)) {
+            int64 e = quoted_end(t, i)
+            if (e < 0) {
+                return -1
+            }
+            i = e
+        } else {
+            if (c == '[' || c == '{') {
+                depth += 1
+            } else if ((c == ']' || c == '}') && depth > 0) {
+                depth -= 1
+            } else if (c == ':' && depth == 0 && (i + 1 == n || is_blank(t.byte_at(i + 1)))) {
+                return i
+            }
+            i += 1
+        }
+    }
+    return -1
+}
+
+/// Is `c` a digit?
+func digit(int32 c) -> bool {
+    return c >= '0' && c <= '9'
+}
+
+/// 10 to the power `k` (0 to 22: each is exact in a float64, and so is the
+/// product that builds it).
+func pow10(int32 k) -> float64 {
+    float64 p = 1.0
+    int32 i = 0
+    while (i < k) {
+        p = p * 10.0
+        i += 1
+    }
+    return p
+}
+
+/// Does `s` have the shape of a YAML 1.2 float:
+/// `[-+]? ( \.[0-9]+ | [0-9]+ ( \. [0-9]* )? ) ( [eE] [-+]? [0-9]+ )?`
+/// with a `.` or an exponent (an integer without either is an int)?
+func float_shape(str s) -> bool {
+    int64 n = s.len()
+    int64 i = 0
+    if (i < n && (s.byte_at(i) == '-' || s.byte_at(i) == '+')) {
+        i += 1
+    }
+    int64 whole = 0
+    while (i < n && digit(s.byte_at(i))) {
+        i += 1
+        whole += 1
+    }
+    bool dot = false
+    int64 frac = 0
+    if (i < n && s.byte_at(i) == '.') {
+        dot = true
+        i += 1
+        while (i < n && digit(s.byte_at(i))) {
+            i += 1
+            frac += 1
+        }
+    }
+    if (whole == 0 && frac == 0) {
+        return false
+    }
+    bool expo = false
+    if (i < n && (s.byte_at(i) == 'e' || s.byte_at(i) == 'E')) {
+        expo = true
+        i += 1
+        if (i < n && (s.byte_at(i) == '-' || s.byte_at(i) == '+')) {
+            i += 1
+        }
+        int64 ed = 0
+        while (i < n && digit(s.byte_at(i))) {
+            i += 1
+            ed += 1
+        }
+        if (ed == 0) {
+            return false
+        }
+    }
+    return i == n && (dot || expo)
+}
+
+/// The float `s` spells (it has `float_shape`), read exactly: the digits as an
+/// integer of at most 2^53 and a power of ten of at most 22 either way, so one
+/// correctly rounded multiplication or division gives the nearest float64
+/// (Clinger's fast path). Anything else is refused at `line`.
+func read_float(str s, int32 line) -> float64 {
+    int64 n = s.len()
+    int64 i = 0
+    bool neg = false
+    if (s.byte_at(0) == '-' || s.byte_at(0) == '+') {
+        neg = s.byte_at(0) == '-'
+        i = 1
+    }
+    int64 m = 0
+    int32 digits = 0            // significant digits taken into m
+    int32 scale = 0             // the power of ten m is off by
+    bool after_dot = false
+    while (i < n && s.byte_at(i) != 'e' && s.byte_at(i) != 'E') {
+        int32 c = s.byte_at(i)
+        if (c == '.') {
+            after_dot = true
+        } else {
+            int64 d = c - '0'
+            if (m == 0 && d == 0) {
+                if (after_dot) {
+                    scale -= 1          // a leading zero after the point
+                }
+            } else {
+                if (digits >= 18) {
+                    fail_line(line, "the float '{s}' has more digits than can be read exactly: quote it")
+                }
+                m = m * 10 + d
+                digits += 1
+                if (after_dot) {
+                    scale -= 1
+                }
+            }
+        }
+        i += 1
+    }
+    if (i < n) {                    // the exponent
+        i += 1
+        bool eneg = false
+        if (s.byte_at(i) == '-' || s.byte_at(i) == '+') {
+            eneg = s.byte_at(i) == '-'
+            i += 1
+        }
+        int32 e = 0
+        while (i < n) {
+            if (e > 9999) {
+                fail_line(line, "the float '{s}' is out of range: quote it")
+            }
+            e = e * 10 + (s.byte_at(i) - '0')
+            i += 1
+        }
+        if (eneg) {
+            scale -= e
+        } else {
+            scale += e
+        }
+    }
+    float64 v = 0.0
+    if (m != 0) {
+        while (m % 10 == 0) {           // 1500e-3 is 15e-1
+            m = m / 10
+            scale += 1
+        }
+        if (m > 9007199254740992 || scale > 22 || scale < -22) {
+            fail_line(line, "the float '{s}' can't be read exactly (more than 15 significant digits, or a power of ten past 22): quote it")
+        }
+        v = cast[float64](m)
+        if (scale >= 0) {
+            v = v * pow10(scale)
+        } else {
+            v = v / pow10(0 - scale)
+        }
+    }
+    if (neg) {
+        return 0.0 - v
+    }
+    return v
+}
+
+/// A plain scalar's value under the YAML 1.2 core schema (see the module note).
+func resolve(str s, int32 line) -> Yaml {
+    if (s == "" || s == "~" || s == "null" || s == "Null" || s == "NULL") {
+        return Yaml.YNull
+    }
+    if (s == "true" || s == "True" || s == "TRUE") {
+        return Yaml.YBool(true)
+    }
+    if (s == "false" || s == "False" || s == "FALSE") {
+        return Yaml.YBool(false)
+    }
+    int64 n = s.len()
+    int32 c0 = s.byte_at(0)
+    if (n > 2 && c0 == '0' && (s.byte_at(1) == 'x' || s.byte_at(1) == 'o')) {
+        int32 base = 16
+        if (s.byte_at(1) == 'o') {
+            base = 8
+        }
+        str body = s.substring(2, n)
+        bool shaped = true
+        int64 k = 0
+        while (k < body.len()) {
+            int32 c = body.byte_at(k)
+            bool ok = (c >= '0' && c <= '7') || (base == 16 && (digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+            if (!ok) {
+                shaped = false
+            }
+            k += 1
+        }
+        if (shaped) {
+            int64? v = parse_based(body, base)
+            if (v == null) {
+                fail_line(line, "the integer '{s}' is outside int64")
+            }
+            return Yaml.YInt(v!!)
+        }
+        return Yaml.YStr(s)
+    }
+    int64 j = 0
+    if (c0 == '-' || c0 == '+') {
+        j = 1
+    }
+    bool ints = j < n
+    int64 k = j
+    while (k < n) {
+        if (!digit(s.byte_at(k))) {
+            ints = false
+        }
+        k += 1
+    }
+    if (ints) {
+        int64? v = parse_dec(s)
+        if (v == null) {
+            fail_line(line, "the integer '{s}' is outside int64")
+        }
+        return Yaml.YInt(v!!)
+    }
+    str low = s.clone()
+    if (c0 == '-' || c0 == '+') {
+        low = s.substring(1, n)
+    }
+    if (low == ".inf" || low == ".Inf" || low == ".INF" || s == ".nan" || s == ".NaN" || s == ".NAN") {
+        fail_line(line, "'{s}' (infinity or not-a-number) isn't read: quote it if a string is meant")
+    }
+    if (float_shape(s)) {
+        return Yaml.YFloat(read_float(s, line))
+    }
+    return Yaml.YStr(s)
+}
+
+/// The int64 of a decimal with an optional sign, or null past int64.
+func parse_dec(str s) -> int64? {
+    int64 n = s.len()
+    int64 i = 0
+    bool neg = false
+    if (s.byte_at(0) == '-' || s.byte_at(0) == '+') {
+        neg = s.byte_at(0) == '-'
+        i = 1
+    }
+    // Accumulated negative, so the most negative int64 can be read.
+    int64 lowest = -9223372036854775807 - 1
+    int64 v = 0
+    while (i < n) {
+        int64 d = s.byte_at(i) - '0'
+        if (v < (lowest + d) / 10) {
+            return null
+        }
+        v = v * 10 - d
+        i += 1
+    }
+    if (neg) {
+        return v
+    }
+    if (v == lowest) {
+        return null
+    }
+    return 0 - v
+}
+
+/// The int64 of hex or octal digits, or null past int64.
+func parse_based(str s, int32 base) -> int64? {
+    int64 b = base
+    int64 v = 0
+    int64 i = 0
+    int64 most = 9223372036854775807
+    while (i < s.len()) {
+        int32 c = s.byte_at(i)
+        int64 d = 0
+        if (digit(c)) {
+            d = c - '0'
+        } else if (c >= 'a' && c <= 'f') {
+            d = c - 'a' + 10
+        } else {
+            d = c - 'A' + 10
+        }
+        if (v > (most - d) / b) {
+            return null
+        }
+        v = v * b + d
+        i += 1
+    }
+    return v
+}
+
+/// The value of hex digits `h`, or -1 if one isn't a hex digit.
+func hex_value(str h) -> int32 {
+    int32 v = 0
+    int64 i = 0
+    while (i < h.len()) {
+        int32 c = h.byte_at(i)
+        int32 d = -1
+        if (digit(c)) {
+            d = c - '0'
+        } else if (c >= 'a' && c <= 'f') {
+            d = c - 'a' + 10
+        } else if (c >= 'A' && c <= 'F') {
+            d = c - 'A' + 10
+        }
+        if (d < 0) {
+            return -1
+        }
+        v = v * 16 + d
+        i += 1
+    }
+    return v
+}
+
+/// Is `c` a character no plain scalar may start with, because it begins a
+/// YAML feature this reader refuses? Returns what to call it, or "".
+func refused_start(str t) -> str {
+    int32 c = t.byte_at(0)
+    if (c == '&') {
+        return "anchors (&) aren't supported"
+    }
+    if (c == '*') {
+        return "aliases (*) aren't supported"
+    }
+    if (c == '!') {
+        return "tags (!) aren't supported"
+    }
+    if (c == '|' || c == '>') {
+        return "block scalars (| and >) aren't supported: use a quoted string with \\n"
+    }
+    if (c == '?' && (t.len() == 1 || is_blank(t.byte_at(1)))) {
+        return "complex keys (? ) aren't supported"
+    }
+    if (c == '%' || c == '@' || c == '`') {
+        return "a plain value can't start with '" + t.substring(0, 1) + "': quote it"
+    }
+    return ""
+}
+
+/// The reader: the document's logical lines (comments removed, flow
+/// collections joined onto one line), and a cursor over them; plus a cursor
+/// over one line's text for flow and quoted values.
+struct Reader {
+    List[int32] ind                      // each line's indentation
+    List[str] txt                        // its text after the indentation
+    List[int32] num                      // its line number in the source
+    int64 i                              // the current line
+    str fs                               // the text being read in flow
+    int64 fi                             // the cursor in fs
+    int32 fline                          // fs's line number
+    int64 fi_escape_end                  // where the escape `escape` read ends
+
+    /// Split `src` into logical lines.
+    mut func load(str src) -> void {
+        List[str] raw = src.split("\n")
+        int64 n = raw.len()
+        int64 k = 0
+        bool started = false
+        bool marker = false
+        List[int32] open = list_new()
+        open.push(0)
+        while (k < n) {
+            int32 line = cast[int32](k + 1)
+            str t = raw.get(k).clone()
+            if (t.len() > 0 && t.byte_at(t.len() - 1) == '\r') {
+                t = t.substring(0, t.len() - 1)
+            }
+            int64 c = 0
+            while (c < t.len() && t.byte_at(c) == ' ') {
+                c += 1
+            }
+            str body = strip_line(t.substring(c, t.len()), line, mut open)
+            if (body.len() > 0 && c < t.len() && t.byte_at(c) == '\t') {
+                fail_line(line, "a tab in indentation (YAML indents with spaces)")
+            }
+            if (body.len() > 0) {
+                if (c == 0 && (body == "---" || body.starts_with("--- "))) {
+                    if (started || marker || body != "---") {
+                        fail_line(line, "only one document, with '---' alone on its line before it, is read")
+                    }
+                    marker = true
+                } else if (c == 0 && (body == "..." || body.byte_at(0) == '%')) {
+                    fail_line(line, "document markers and directives ('...', '%') aren't supported")
+                } else {
+                    started = true
+                    int32 first = line
+                    // A flow collection over several lines becomes one.
+                    while (open.get(0) > 0) {
+                        k += 1
+                        if (k >= n) {
+                            fail_line(first, "a '[' or '\{' that is never closed")
+                        }
+                        str more = raw.get(k).clone()
+                        if (more.len() > 0 && more.byte_at(more.len() - 1) == '\r') {
+                            more = more.substring(0, more.len() - 1)
+                        }
+                        str next = trim(strip_line(more, cast[int32](k + 1), mut open))
+                        if (next.len() > 0) {
+                            body = body + " " + next
+                        }
+                    }
+                    this.ind.push(cast[int32](c))
+                    this.txt.push(body)
+                    this.num.push(first)
+                }
+            }
+            k += 1
+        }
+    }
+
+    /// Are there lines left?
+    func more() -> bool {
+        return this.i < this.txt.len()
+    }
+
+    /// The current line's number (or the last line's, at the end).
+    func line() -> int32 {
+        if (this.more()) {
+            return this.num.get(this.i)
+        }
+        if (this.num.len() > 0) {
+            return this.num.last()
+        }
+        return 1
+    }
+
+    /// The node whose first line is the current one, at indentation `col`.
+    mut func node_at(int32 col, int32 depth) -> Yaml {
+        if (depth > MAX_DEPTH) {
+            fail_line(this.line(), "nested deeper than {MAX_DEPTH} levels")
+        }
+        str t = this.txt.get(this.i).clone()
+        if (is_entry(t)) {
+            return this.block_list(col, depth, false)
+        }
+        if (key_colon(t) >= 0) {
+            return this.block_map(col, depth)
+        }
+        int32 line = this.num.get(this.i)
+        this.i += 1
+        Yaml v = this.on_line(t, line, depth)
+        if (this.more() && this.ind.get(this.i) > col) {
+            fail_line(this.line(), "a value can't continue on the next line (join it, or quote it with \\n)")
+        }
+        return v
+    }
+
+    /// The value on the lines after a key or a `-` at indentation `col`: the
+    /// node there if it is indented further, else null.
+    mut func below(int32 col, int32 depth) -> Yaml {
+        if (this.more() && this.ind.get(this.i) > col) {
+            return this.node_at(this.ind.get(this.i), depth)
+        }
+        return Yaml.YNull
+    }
+
+    /// A block list at indentation `col`; `keyed` when it is written at its
+    /// key's own indentation (so a sibling key may follow it).
+    mut func block_list(int32 col, int32 depth, bool keyed) -> Yaml {
+        List[Yaml] items = list_new()
+        while (this.more() && this.ind.get(this.i) == col && is_entry(this.txt.get(this.i))) {
+            str t = this.txt.get(this.i).clone()
+            int64 k = 1
+            while (k < t.len() && is_blank(t.byte_at(k))) {
+                k += 1
+            }
+            if (k >= t.len()) {
+                this.i += 1
+                items.push(this.below(col, depth + 1))
+            } else {
+                // `- rest`: the rest is a node at its own column, so a map
+                // that starts here continues on lines indented to match.
+                int32 at = col + cast[int32](k)
+                this.ind.set(this.i, at)
+                this.txt.set(this.i, t.substring(k, t.len()))
+                items.push(this.node_at(at, depth + 1))
+            }
+        }
+        if (this.more() && this.ind.get(this.i) > col) {
+            fail_line(this.line(), "this line is indented more than the list above it")
+        }
+        if (this.more() && this.ind.get(this.i) == col && !keyed && key_colon(this.txt.get(this.i)) >= 0) {
+            fail_line(this.line(), "a 'key: value' where a list item ('- ') was expected")
+        }
+        return Yaml.YList(items)
+    }
+
+    /// A block map at indentation `col`.
+    mut func block_map(int32 col, int32 depth) -> Yaml {
+        List[Yaml] entries = list_new()
+        Set[str] seen = set_new()
+        while (this.more() && this.ind.get(this.i) == col) {
+            str t = this.txt.get(this.i).clone()
+            int32 line = this.num.get(this.i)
+            if (is_entry(t)) {
+                fail_line(line, "a list item where a 'key: value' was expected")
+            }
+            int64 c = key_colon(t)
+            if (c < 0) {
+                fail_line(line, "expected 'key: value'")
+            }
+            str key = this.key_text(trim(t.substring(0, c)), line)
+            if (!seen.insert(key)) {
+                fail_line(line, "the key '{key}' appears twice in this map")
+            }
+            str rest = trim(t.substring(c + 1, t.len()))
+            this.i += 1
+            entries.push(Yaml.YStr(key))
+            entries.push(this.map_value(rest, line, col, depth + 1))
+        }
+        if (this.more() && this.ind.get(this.i) > col) {
+            fail_line(this.line(), "this line is indented more than the map above it")
+        }
+        return Yaml.YMap(entries)
+    }
+
+    /// A map value: `rest`, the text after `key:` on line `line`, or (when
+    /// that is empty) the list at the key's own indentation `col` or the node
+    /// indented below it.
+    mut func map_value(str rest, int32 line, int32 col, int32 depth) -> Yaml {
+        if (rest.len() > 0) {
+            Yaml v = this.on_line(rest, line, depth)
+            if (this.more() && this.ind.get(this.i) > col) {
+                fail_line(this.line(), "a value can't continue on the next line (join it, or quote it with \\n)")
+            }
+            return v
+        }
+        if (this.more() && this.ind.get(this.i) == col && is_entry(this.txt.get(this.i))) {
+            return this.block_list(col, depth, true)   // its key's next sibling may follow
+        }
+        return this.below(col, depth)
+    }
+
+    /// A block map key: plain text, or a quoted string.
+    mut func key_text(str k, int32 line) -> str {
+        if (k.len() == 0) {
+            fail_line(line, "a map key is empty")
+        }
+        int32 c = k.byte_at(0)
+        if (c == '"' || c == '\'') {
+            this.fs = k.clone()
+            this.fi = 0
+            this.fline = line
+            str q = this.quoted()
+            if (this.fi != k.len()) {
+                fail_line(line, "unexpected text after a quoted key")
+            }
+            return q
+        }
+        str why = refused_start(k)
+        if (why.len() > 0) {
+            fail_line(line, why)
+        }
+        return k
+    }
+
+    /// The value written after a `key:` or `- ` on the same line.
+    mut func on_line(str t, int32 line, int32 depth) -> Yaml {
+        int32 c = t.byte_at(0)
+        if (c == '[' || c == '{' || c == '"' || c == '\'') {
+            this.fs = t.clone()
+            this.fi = 0
+            this.fline = line
+            Yaml v = this.flow(depth)          // a quoted scalar is a flow value too
+            this.skip()
+            if (this.fi != t.len()) {
+                fail_line(line, "unexpected text after the value: '" + t.substring(this.fi, t.len()) + "'")
+            }
+            return v
+        }
+        str why = refused_start(t)
+        if (why.len() > 0) {
+            fail_line(line, why)
+        }
+        if (key_colon(t) >= 0) {
+            fail_line(line, "a ': ' inside a plain value (a map on one line is written \{a: b\}; quote text that holds ': ')")
+        }
+        return resolve(t, line)
+    }
+
+    // -- flow values: a cursor over fs ----------------------------------------
+
+    /// The byte at the flow cursor, or -1 at its end.
+    func fpeek() -> int32 {
+        if (this.fi < this.fs.len()) {
+            return this.fs.byte_at(this.fi)
+        }
+        return -1
+    }
+
+    /// Skip blanks.
+    mut func skip() -> void {
+        while (is_blank(this.fpeek())) {
+            this.fi += 1
+        }
+    }
+
+    /// A quoted scalar at the cursor, unescaped.
+    mut func quoted() -> str {
+        int32 q = this.fpeek()
+        int64 end = quoted_end(this.fs, this.fi)
+        if (end < 0) {
+            fail_line(this.fline, "a quoted string must end on the line it starts")
+        }
+        int64 k = this.fi + 1
+        int64 stop = end - 1
+        this.fi = end
+        List[str] parts = list_new()
+        int64 from = k
+        while (k < stop) {
+            int32 c = this.fs.byte_at(k)
+            if (q == '\'' && c == '\'') {
+                parts.push(this.fs.substring(from, k + 1))   // '' is one '
+                k += 2
+                from = k
+            } else if (q == '"' && c == '\\') {
+                parts.push(this.fs.substring(from, k))
+                parts.push(this.escape(k + 1, stop))
+                k = this.fi_escape_end
+                from = k
+            } else {
+                k += 1
+            }
+        }
+        parts.push(this.fs.substring(from, stop))
+        return parts.join()
+    }
+
+    /// The escape whose letter is at `k` of fs (before `stop`): its text.
+    /// Sets fi_escape_end to the index after it.
+    mut func escape(int64 k, int64 stop) -> str {
+        if (k >= stop) {
+            fail_line(this.fline, "a '\\' at the end of a quoted string")
+        }
+        int32 e = this.fs.byte_at(k)
+        this.fi_escape_end = k + 1
+        if (e == 'n') { return "\n" }
+        if (e == 't' || e == '\t') { return "\t" }
+        if (e == 'r') { return "\r" }
+        if (e == '"') { return "\"" }
+        if (e == '\\') { return "\\" }
+        if (e == '/') { return "/" }
+        if (e == ' ') { return " " }
+        if (e == '0') { return "\x00" }
+        if (e == 'a') { return "\x07" }
+        if (e == 'b') { return "\x08" }
+        if (e == 'v') { return "\x0b" }
+        if (e == 'f') { return "\x0c" }
+        if (e == 'e') { return "\x1b" }
+        int32 width = 0
+        int32 cp = -1
+        if (e == 'N') { cp = 0x85 }
+        if (e == '_') { cp = 0xa0 }
+        if (e == 'L') { cp = 0x2028 }
+        if (e == 'P') { cp = 0x2029 }
+        if (e == 'x') { width = 2 }
+        if (e == 'u') { width = 4 }
+        if (e == 'U') { width = 8 }
+        if (width > 0) {
+            if (k + 1 + width > stop) {
+                fail_line(this.fline, "the escape '\\" + this.fs.substring(k, k + 1) + "' needs {width} hex digits")
+            }
+            str h = this.fs.substring(k + 1, k + 1 + width)
+            if (width == 8 && hex_value(h.substring(0, 2)) != 0) {
+                fail_line(this.fline, "the escape '\\U{h}' is not a character")
+            }
+            if (width == 8) {
+                cp = hex_value(h.substring(2, 8))
+                if (hex_value(h.substring(0, 2)) < 0) {
+                    cp = -1
+                }
+            } else {
+                cp = hex_value(h)
+            }
+            if (cp < 0) {
+                fail_line(this.fline, "the escape '\\" + this.fs.substring(k, k + 1) + h + "' has a character that isn't a hex digit")
+            }
+            this.fi_escape_end = k + 1 + width
+        }
+        if (cp < 0) {
+            fail_line(this.fline, "unknown escape '\\" + this.fs.char_at(k) + "'")
+        }
+        str? ch = from_code_point(cp)
+        if (ch == null) {
+            fail_line(this.fline, "the escape for U+{cp} is not a character")
+        }
+        return ch!!
+    }
+
+    /// A flow value at the cursor: a list, a map, a quoted or a plain scalar.
+    mut func flow(int32 depth) -> Yaml {
+        if (depth > MAX_DEPTH) {
+            fail_line(this.fline, "nested deeper than {MAX_DEPTH} levels")
+        }
+        this.skip()
+        int32 c = this.fpeek()
+        if (c == '[') {
+            this.fi += 1
+            List[Yaml] items = list_new()
+            bool go = true
+            while (go) {
+                this.skip()
+                if (this.fpeek() == ']') {
+                    this.fi += 1
+                    go = false
+                } else {
+                    items.push(this.flow(depth + 1))
+                    this.skip()
+                    int32 d = this.fpeek()
+                    if (d == ',') {
+                        this.fi += 1
+                    } else if (d == ']') {
+                        this.fi += 1
+                        go = false
+                    } else if (d == ':') {
+                        fail_line(this.fline, "a 'key: value' pair inside [ ] isn't supported: write [\{key: value\}]")
+                    } else {
+                        fail_line(this.fline, "expected ',' or ']' in a flow list")
+                    }
+                }
+            }
+            return Yaml.YList(items)
+        }
+        if (c == '{') {
+            this.fi += 1
+            List[Yaml] entries = list_new()
+            Set[str] seen = set_new()
+            bool go = true
+            while (go) {
+                this.skip()
+                if (this.fpeek() == '}') {
+                    this.fi += 1
+                    go = false
+                } else {
+                    str key = ""
+                    int32 k = this.fpeek()
+                    if (k == '"' || k == '\'') {
+                        key = this.quoted()
+                    } else if (k == '[' || k == '{') {
+                        fail_line(this.fline, "a list or map as a key isn't supported")
+                    } else {
+                        key = this.plain()
+                        if (key.len() == 0) {
+                            fail_line(this.fline, "expected a key in a flow map")
+                        }
+                        str why = refused_start(key)
+                        if (why.len() > 0) {
+                            fail_line(this.fline, why)
+                        }
+                    }
+                    if (!seen.insert(key)) {
+                        fail_line(this.fline, "the key '{key}' appears twice in this map")
+                    }
+                    this.skip()
+                    entries.push(Yaml.YStr(key))
+                    entries.push(this.flow_entry_value(depth + 1))
+                    this.skip()
+                    int32 d = this.fpeek()
+                    if (d == ',') {
+                        this.fi += 1
+                    } else if (d == '}') {
+                        this.fi += 1
+                        go = false
+                    } else {
+                        fail_line(this.fline, "expected ',' or '\}' in a flow map")
+                    }
+                }
+            }
+            return Yaml.YMap(entries)
+        }
+        if (c == '"' || c == '\'') {
+            return Yaml.YStr(this.quoted())
+        }
+        if (c == -1 || c == ',' || c == ']' || c == '}') {
+            fail_line(this.fline, "expected a value")
+        }
+        str p = this.plain()
+        str why = refused_start(p)
+        if (why.len() > 0) {
+            fail_line(this.fline, why)
+        }
+        return resolve(p, this.fline)
+    }
+
+    /// After a flow map key: `: value`, or null when the key stands alone
+    /// (`\{a, b: 1\}`) or nothing follows the `:`.
+    mut func flow_entry_value(int32 depth) -> Yaml {
+        if (this.fpeek() != ':') {
+            return Yaml.YNull
+        }
+        this.fi += 1
+        this.skip()
+        int32 d = this.fpeek()
+        if (d == ',' || d == '}') {
+            return Yaml.YNull
+        }
+        return this.flow(depth)
+    }
+
+    /// A plain scalar inside flow: up to `,`, a bracket, or a `:` followed by
+    /// a blank, a flow indicator or the end; trailing blanks trimmed.
+    mut func plain() -> str {
+        int64 start = this.fi
+        bool go = true
+        while (go) {
+            int32 c = this.fpeek()
+            if (c == -1 || c == ',' || c == '[' || c == ']' || c == '{' || c == '}') {
+                go = false
+            } else if (c == ':') {
+                int32 d = -1
+                if (this.fi + 1 < this.fs.len()) {
+                    d = this.fs.byte_at(this.fi + 1)
+                }
+                if (d == -1 || is_blank(d) || d == ',' || d == ']' || d == '}') {
+                    go = false
+                } else {
+                    this.fi += 1
+                }
+            } else {
+                this.fi += 1
+            }
+        }
+        return trim_end(this.fs.substring(start, this.fi))
+    }
+}
+
+/// Parse a YAML document (see the module note for what is read). An empty
+/// document, or one of only comments, is null. Throws a ParseError naming the
+/// line on anything else.
+pub func parse_yaml(str src) -> Yaml {
+    Reader r = Reader { ind: list_new(), txt: list_new(), num: list_new(), i: 0, fs: "", fi: 0, fline: 0, fi_escape_end: 0 }
+    r.load(src)
+    if (!r.more()) {
+        return Yaml.YNull
+    }
+    int32 col = r.ind.get(0)
+    Yaml v = r.node_at(col, 0)
+    if (r.more()) {
+        if (r.ind.get(r.i) < col) {
+            fail_line(r.line(), "this line is indented less than the first one")
+        }
+        fail_line(r.line(), "more than one value at the top of the document")
+    }
+    return v
+}
+
+// ---------------------------------------------------------------------------
+// Looking values up by path
+// ---------------------------------------------------------------------------
+
+/// `k` as it is written in a path: unchanged, or quoted when it holds `.`,
+/// `[`, `]`, `"` or `\`, or is empty.
+pub func yaml_key(str k) -> str {
+    bool plain = k.len() > 0
+    int64 i = 0
+    while (i < k.len()) {
+        int32 c = k.byte_at(i)
+        if (c == '.' || c == '[' || c == ']' || c == '"' || c == '\\') {
+            plain = false
+        }
+        i += 1
+    }
+    if (plain) {
+        return k
+    }
+    return "\"" + k.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+}
+
+/// The value at `path` in `doc`, as a one-element list, or an empty list when
+/// there is none. A path is keys separated by `.`, each optionally followed
+/// by `[n]` list indexes; a key may be quoted (`yaml_key`); "" is `doc`.
+func find(Yaml doc, str path) -> List[Yaml] {
+    return find_from(doc, path, 0)
+}
+
+/// `find` for the rest of `path` from byte `i`, inside `cur` (borrowed: only
+/// the value found is copied).
+func find_from(Yaml cur, str path, int64 i) -> List[Yaml] {
+    List[Yaml] none = list_new()
+    int64 n = path.len()
+    if (i >= n) {
+        List[Yaml] one = list_new()
+        one.push(cur.clone())
+        return one
+    }
+    int32 c = path.byte_at(i)
+    if (c == '[') {
+        int64 close = i + 1
+        while (close < n && path.byte_at(close) != ']') {
+            close += 1
+        }
+        if (close >= n) {
+            return none
+        }
+        int64? k = parse_dec_or_null(path.substring(i + 1, close))
+        if (k == null) {
+            return none
+        }
+        match (cur) {
+            case Yaml.YList(items):
+                if (k!! >= items.len()) {
+                    return none
+                }
+                return find_from(items.get(k!!), path, close + 1)
+            case _: return none
+        }
+        return none
+    }
+    if (i > 0) {
+        if (c != '.') {
+            return none
+        }
+        i += 1
+    }
+    str key = ""
+    if (i < n && path.byte_at(i) == '"') {
+        List[str] parts = list_new()
+        i += 1
+        bool closed = false
+        while (i < n && !closed) {
+            int32 d = path.byte_at(i)
+            if (d == '\\' && i + 1 < n) {
+                parts.push(path.substring(i + 1, i + 2))
+                i += 2
+            } else if (d == '"') {
+                closed = true
+                i += 1
+            } else {
+                str ch = path.char_at(i)
+                i += ch.len()
+                parts.push(ch)
+            }
+        }
+        if (!closed) {
+            return none
+        }
+        key = parts.join()
+    } else {
+        int64 start = i
+        while (i < n && path.byte_at(i) != '.' && path.byte_at(i) != '[') {
+            i += 1
+        }
+        key = path.substring(start, i)
+    }
+    match (cur) {
+        case Yaml.YMap(entries):
+            int64 at = entry_of(entries, key)
+            if (at < 0) {
+                return none
+            }
+            return find_from(entries.get(at + 1), path, i)
+        case _: return none
+    }
+    return none
+}
+
+/// A decimal index, or null.
+func parse_dec_or_null(str s) -> int64? {
+    if (s.len() == 0 || s.len() > 18) {
+        return null
+    }
+    int64 i = 0
+    while (i < s.len()) {
+        if (!digit(s.byte_at(i))) {
+            return null
+        }
+        i += 1
+    }
+    return parse_dec(s)
+}
+
+/// The index of `key` in a map's entries, or -1.
+func entry_of(List[Yaml] entries, str key) -> int64 {
+    int64 i = 0
+    while (i + 1 < entries.len()) {
+        match (entries.get(i)) {
+            case Yaml.YStr(k):
+                if (k == key) {
+                    return i
+                }
+        }
+        i += 2
+    }
+    return -1
+}
+
+/// Is there a value (null included) at `path`?
+pub func has(Yaml doc, str path) -> bool {
+    return find(doc, path).len() > 0
+}
+
+/// The value at `path`, or null when there is none (`has` tells the two apart).
+pub func at(Yaml doc, str path) -> Yaml {
+    List[Yaml] got = find(doc, path)
+    if (got.len() == 0) {
+        return Yaml.YNull
+    }
+    return got.pop()
+}
+
+/// The string at `path`, or null when there is none or it isn't a string.
+pub func get_str(Yaml doc, str path) -> str? {
+    match (at(doc, path)) {
+        case Yaml.YStr(s): return s
+        case _: return null
+    }
+    return null
+}
+
+/// The integer at `path`, or null when there is none or it isn't an integer.
+pub func get_int(Yaml doc, str path) -> int64? {
+    match (at(doc, path)) {
+        case Yaml.YInt(n): return n
+        case _: return null
+    }
+    return null
+}
+
+/// The number at `path` as a float (an integer is converted), or null.
+pub func get_float(Yaml doc, str path) -> float64? {
+    match (at(doc, path)) {
+        case Yaml.YFloat(x): return x
+        case Yaml.YInt(n): return cast[float64](n)
+        case _: return null
+    }
+    return null
+}
+
+/// The boolean at `path`, or null when there is none or it isn't a boolean.
+pub func get_bool(Yaml doc, str path) -> bool? {
+    match (at(doc, path)) {
+        case Yaml.YBool(b): return b
+        case _: return null
+    }
+    return null
+}
+
+/// How many elements the list, or entries the map, at `path` has; -1 when
+/// there is no list or map there.
+pub func count(Yaml doc, str path) -> int64 {
+    match (at(doc, path)) {
+        case Yaml.YList(items): return items.len()
+        case Yaml.YMap(entries): return entries.len() / 2
+        case _: return -1
+    }
+    return -1
+}
+
+/// The keys of the map at `path`, in document order (empty when there is no
+/// map there).
+pub func keys(Yaml doc, str path) -> List[str] {
+    List[str] out = list_new()
+    match (at(doc, path)) {
+        case Yaml.YMap(entries):
+            int64 i = 0
+            while (i < entries.len()) {
+                match (entries.get(i)) {
+                    case Yaml.YStr(k): out.push(k)
+                }
+                i += 2
+            }
+    }
+    return out
+}

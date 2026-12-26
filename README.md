@@ -24,6 +24,7 @@ written in Stenopos itself.
 | `hex`, `base64` | Encoding and decoding byte buffers | **Implemented + tested** |
 | `json` | A JSON value tree, parser and serializer | **Implemented + tested** |
 | `toml` | A TOML 1.0 reader for configuration (Tagma.toml, the registry index): a flat table of paths | **Implemented + tested** |
+| `yaml` | A YAML reader for configuration: block and flow maps and lists, plain and quoted scalars, comments, YAML 1.2 types (`yes`/`on` are strings); anchors, tags, block scalars and multi-document files are refused with the line named. Look up by path: `get_str(doc, "scenes.dinner.actions[0].device")` | **Implemented + tested** |
 | `hash` | Non-cryptographic hashes: FNV-1a, djb2, CRC-32, and MD5 (`md5`, `md5_hex`: broken for security, for checksums and old formats only) | **Implemented + tested** |
 | `crypto.sha1`, `crypto.sha256`, `crypto.sha512` | SHA-1 (for HMAC-SHA1 in HOTP/TOTP only), SHA-256 and SHA-512 (FIPS 180-4) over byte buffers; `sha256_init`/`sha256_block`/`sha256_finish` for code that feeds blocks itself | **Implemented + tested** |
 | `crypto.random` | A cryptographically secure random source (the OS's getrandom/getentropy): `random_bytes(n)` and `random_below(bound)` (rejection sampling, no modulo bias); failures throw | **Implemented + tested** |
