@@ -6,6 +6,7 @@ module std.list.tests
 
 import std.list.{is_empty, first, last, contains, index_of, count}
 import std.list.{copy, concat, fill, reverse, take, drop, permutations, combinations}
+import std.list.{extend, any, all, sum, truncate}
 
 /// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
@@ -135,10 +136,32 @@ func test_combinatorics() -> int32 {
     return fails
 }
 
+/// extend, any, all, sum, truncate (ADR-0082 S4), as functions and as
+/// methods.
+func test_methods() -> int32 {
+    int32 fails = 0
+    List[int64] xs = [1, 2, 3]
+    List[int64] more = [4, 5]
+    xs.extend(more)
+    extend(mut xs, more)
+    fails += expect(xs.len() == 7 && xs.get(6) == 5, "extend")
+    fails += expect(xs.sum() == 24 && sum(more) == 9, "sum")
+    List[int64] none = list_new()
+    fails += expect(none.sum() == 0 && !none.any(|int64 x| -> bool x > 0) && none.all(|int64 x| -> bool x > 0), "empty any/all/sum")
+    fails += expect(xs.any(|int64 x| -> bool x == 5) && !xs.all(|int64 x| -> bool x < 5) && all(xs, |int64 x| -> bool x > 0), "any and all")
+    xs.truncate(2)
+    List[str] ws = ["one", "two", "three"]
+    ws.truncate(10)
+    fails += expect(xs.len() == 2 && xs.get(1) == 2 && ws.len() == 3, "truncate")
+    fails += expect(fill(0, cast[int64](100000)).len() == 100000, "fill takes an int64 count")
+    return fails
+}
+
 func main() -> void {
     int32 fails = 0
     println("std.list tests:")
     fails += test_combinatorics()
+    fails += test_methods()
     fails += test_inspecting()
     fails += test_searching()
     fails += test_building()

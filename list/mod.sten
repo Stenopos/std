@@ -99,11 +99,15 @@ pub func concat[T](List[T] a, List[T] b) -> List[T] {
     return out
 }
 
-/// `value` repeated `n` times. n <= 0 yields an empty list.
-/// (Named `fill` rather than `repeat` because `repeat` is a reserved word.)
-pub func fill[T](T value, int32 n) -> List[T] {
+/// `value` repeated `n` times, in one allocation. n <= 0 yields an empty
+/// list. (Named `fill` rather than `repeat` because `repeat` is a reserved
+/// word.)
+pub func fill[T](T value, int64 n) -> List[T] {
     List[T] out = list_new()
-    int32 i = 0
+    if (n > 0) {
+        out.reserve(n)
+    }
+    int64 i = 0
     while (i < n) {
         out.push(value.clone())
         i += 1
@@ -237,4 +241,60 @@ pub func combinations[T](List[T] xs, int64 k) -> List[List[T]] {
         }
     }
     return out
+}
+
+// ---------------------------------------------------------------------------
+// Methods on a list (ADR-0082 S4). After `import std.list` (or importing a
+// name), each is also a method: `xs.extend(ys)`, `xs.any(f)`.
+// ---------------------------------------------------------------------------
+
+/// Add every element of `more` to the end of `xs`, in order.
+pub func extend[T](mut List[T] xs, List[T] more) -> void {
+    xs.reserve(more.len())
+    for (x in more) {
+        xs.push(x.clone())
+    }
+}
+
+/// Is `f` true of at least one element? Stops at the first that is.
+pub func any[T](List[T] xs, fn(T)->bool f) -> bool {
+    for (x in xs) {
+        if (f(x)) {
+            return true
+        }
+    }
+    return false
+}
+
+/// Is `f` true of every element (true for an empty list)? Stops at the
+/// first that isn't.
+pub func all[T](List[T] xs, fn(T)->bool f) -> bool {
+    for (x in xs) {
+        if (!f(x)) {
+            return false
+        }
+    }
+    return true
+}
+
+/// The sum of a list of numbers (0 for an empty one). An integer sum that
+/// overflows stops the program, as any integer's does.
+pub func sum[T](List[T] xs) -> T {
+    T total = zeroed()
+    for (x in xs) {
+        total = total + x
+    }
+    return total
+}
+
+/// Keep the first `n` elements of `xs` and drop the rest (nothing changes
+/// when it has `n` or fewer).
+pub func truncate[T](mut List[T] xs, int64 n) -> void {
+    int64 keep = n
+    if (keep < 0) {
+        keep = 0
+    }
+    while (xs.len() > keep) {
+        discard xs.pop()
+    }
 }
