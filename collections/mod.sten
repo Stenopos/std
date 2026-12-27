@@ -167,3 +167,307 @@ pub func count_str(List[str] xs, str value) -> int32 {
     }
     return hits
 }
+
+// ---------------------------------------------------------------------------
+// Deque: a queue open at both ends (ADR-0082 S1)
+// ---------------------------------------------------------------------------
+
+/// A double-ended queue: push and pop at either end in O(1) (amortized),
+/// and read any element by its position from the front. A breadth-first
+/// search's frontier, a sliding window, a round-robin.
+///
+///   Deque[int64] q = deque[int64]()
+///   q.push_back(1)
+///   q.push_front(0)
+///   int64 first = q.pop_front()        // 0
+///
+/// Kept in a ring that doubles when full. Popping an empty deque stops
+/// the program, as `pop()` on an empty list does.
+pub struct Deque[T] {
+    List[T?] ring
+    int64 head
+    int64 count
+
+    /// How many elements it holds.
+    pub func len() -> int64 {
+        return this.count
+    }
+
+    pub func is_empty() -> bool {
+        return this.count == 0
+    }
+
+    /// Add `x` at the back.
+    pub mut func push_back(T x) -> void {
+        this.grow()
+        this.ring.set((this.head + this.count) % this.ring.len(), x)
+        this.count += 1
+    }
+
+    /// Add `x` at the front.
+    pub mut func push_front(T x) -> void {
+        this.grow()
+        this.head = (this.head + this.ring.len() - 1) % this.ring.len()
+        this.ring.set(this.head, x)
+        this.count += 1
+    }
+
+    /// Take the front element out.
+    pub mut func pop_front() -> T {
+        if (this.count == 0) {
+            fail("pop_front() on an empty Deque")
+        }
+        T x = this.ring.get(this.head)!!.clone()
+        this.ring.set(this.head, null)
+        this.head = (this.head + 1) % this.ring.len()
+        this.count -= 1
+        return x
+    }
+
+    /// Take the back element out.
+    pub mut func pop_back() -> T {
+        if (this.count == 0) {
+            fail("pop_back() on an empty Deque")
+        }
+        int64 at = (this.head + this.count - 1) % this.ring.len()
+        T x = this.ring.get(at)!!.clone()
+        this.ring.set(at, null)
+        this.count -= 1
+        return x
+    }
+
+    /// The element `i` places from the front (0 is the front); stops the
+    /// program when there is none.
+    pub func get(int64 i) -> T {
+        if (i < 0 || i >= this.count) {
+            fail("Deque index {i} out of range (len {this.count})")
+        }
+        return this.ring.get((this.head + i) % this.ring.len())!!.clone()
+    }
+
+    /// The front and back elements, or null when it is empty.
+    pub func front() -> T? {
+        if (this.count == 0) {
+            return null
+        }
+        return this.get(0)
+    }
+
+    pub func back() -> T? {
+        if (this.count == 0) {
+            return null
+        }
+        return this.get(this.count - 1)
+    }
+
+    /// The elements, front to back, as a list.
+    pub func to_list() -> List[T] {
+        List[T] out = list_new()
+        int64 i = 0
+        while (i < this.count) {
+            out.push(this.get(i))
+            i += 1
+        }
+        return out
+    }
+
+    // Room for one more: a full ring is copied, in order, into one twice
+    // its size.
+    mut func grow() -> void {
+        if (this.count < this.ring.len()) {
+            return
+        }
+        List[T?] bigger = list_new()
+        int64 n = this.ring.len() * 2 + 8
+        bigger.reserve(n)
+        int64 i = 0
+        while (i < this.count) {
+            bigger.push(this.ring.get((this.head + i) % this.ring.len()).clone())
+            i += 1
+        }
+        while (bigger.len() < n) {
+            bigger.push(null)
+        }
+        this.ring = bigger
+        this.head = 0
+    }
+}
+
+/// An empty deque.
+pub func deque[T]() -> Deque[T] {
+    return Deque[T] { ring: list_new(), head: 0, count: 0 }
+}
+
+// ---------------------------------------------------------------------------
+// Counter and OrderedMap (ADR-0082 S2)
+// ---------------------------------------------------------------------------
+
+/// How many times each string was seen.
+///
+///   Counter c = counter()
+///   for (w in words) {
+///       c.add(w)
+///   }
+///   List[str] top = c.most_common(3)
+///
+/// The keys are strings; to count integers, a `HashMap[int64, int64]` with
+/// `m.insert(k, m.get_or(k, 0) + 1)` does it.
+pub struct Counter {
+    HashMap[str, int64] counts
+    List[str] order                    // the keys in the order first seen
+
+    /// Count `key` once more.
+    pub mut func add(str key) -> void {
+        this.add_n(key, 1)
+    }
+
+    /// Count `key` `n` more times.
+    pub mut func add_n(str key, int64 n) -> void {
+        int64? had = this.counts.get(key)
+        if (had == null) {
+            this.order.push(key.clone())
+            this.counts.insert(key, n)
+        } else {
+            this.counts.insert(key, had + n)
+        }
+    }
+
+    /// How many times `key` was counted (0 if never).
+    pub func count(str key) -> int64 {
+        return this.counts.get_or(key, 0)
+    }
+
+    /// The keys in the order they were first counted.
+    pub func keys() -> List[str] {
+        return this.order.clone()
+    }
+
+    /// How many different keys there are.
+    pub func len() -> int64 {
+        return this.order.len()
+    }
+
+    /// The sum of all the counts.
+    pub func total() -> int64 {
+        int64 t = 0
+        for (k in this.order) {
+            t += this.counts.get_or(k, 0)
+        }
+        return t
+    }
+
+    /// The `n` keys counted most, most first; ties in the order first
+    /// counted. All of them when `n` is larger than there are.
+    pub func most_common(int64 n) -> List[str] {
+        List[str] keys = this.order.clone()
+        // Insertion sort by count, stable: the counts are few next to the
+        // things counted.
+        int64 i = 1
+        while (i < keys.len()) {
+            int64 j = i
+            while (j > 0 && this.count(keys.get(j - 1)) < this.count(keys.get(j))) {
+                str t = keys.get(j - 1).clone()
+                keys.set(j - 1, keys.get(j).clone())
+                keys.set(j, t)
+                j -= 1
+            }
+            i += 1
+        }
+        List[str] out = list_new()
+        i = 0
+        while (i < n && i < keys.len()) {
+            out.push(keys.get(i).clone())
+            i += 1
+        }
+        return out
+    }
+}
+
+/// An empty counter.
+pub func counter() -> Counter {
+    return Counter { counts: map_new(), order: list_new() }
+}
+
+/// A map from strings that remembers the order keys were first inserted:
+/// `keys()` and `values()` come back in that order, the same on every run
+/// (a HashMap's order varies from run to run).
+///
+///   OrderedMap[int64] m = ordered_map[int64]()
+///   m.insert("b", 2)
+///   m.insert("a", 1)
+///   List[str] ks = m.keys()            // ["b", "a"]
+///
+/// Replacing a key's value keeps its place; removing a key is O(n).
+pub struct OrderedMap[V] {
+    HashMap[str, int64] index
+    List[str] order
+    List[V] vals
+
+    /// Add `key` with `value`, or replace the value of a key already there.
+    pub mut func insert(str key, V value) -> void {
+        int64? at = this.index.get(key)
+        if (at != null) {
+            this.vals.set(at, value)
+            return
+        }
+        this.index.insert(key.clone(), this.order.len())
+        this.order.push(key)
+        this.vals.push(value)
+    }
+
+    /// The value of `key`, or null when it isn't there.
+    pub func get(str key) -> V? {
+        int64? at = this.index.get(key)
+        if (at == null) {
+            return null
+        }
+        return this.vals.get(at).clone()
+    }
+
+    pub func contains(str key) -> bool {
+        return this.index.contains(key)
+    }
+
+    /// Take `key` out; false when it wasn't there.
+    pub mut func remove(str key) -> bool {
+        int64? at = this.index.get(key)
+        if (at == null) {
+            return false
+        }
+        List[str] keep_keys = list_new()
+        List[V] keep_vals = list_new()
+        HashMap[str, int64] index = map_new()
+        int64 i = 0
+        while (i < this.order.len()) {
+            if (i != at) {
+                index.insert(this.order.get(i).clone(), keep_keys.len())
+                keep_keys.push(this.order.get(i).clone())
+                keep_vals.push(this.vals.get(i).clone())
+            }
+            i += 1
+        }
+        this.order = keep_keys
+        this.vals = keep_vals
+        this.index = index
+        return true
+    }
+
+    pub func len() -> int64 {
+        return this.order.len()
+    }
+
+    /// The keys, in the order first inserted.
+    pub func keys() -> List[str] {
+        return this.order.clone()
+    }
+
+    /// The values, in their keys' order.
+    pub func values() -> List[V] {
+        return this.vals.clone()
+    }
+}
+
+/// An empty ordered map.
+pub func ordered_map[V]() -> OrderedMap[V] {
+    return OrderedMap[V] { index: map_new(), order: list_new(), vals: list_new() }
+}

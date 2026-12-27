@@ -7,6 +7,7 @@ import std.collections.{range, concat_i32, slice_i32}
 import std.list.{fill}
 import std.collections.{sum_i32, sum_i64, sum_f64, min_of_i32, max_of_i32, min_of_f64, max_of_f64}
 import std.collections.{count_i32, count_str}
+import std.collections.{Deque, deque, Counter, counter, OrderedMap, ordered_map}
 
 /// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
 func expect(bool cond, str name) -> int32 {
@@ -119,6 +120,60 @@ func test_counting() -> int32 {
     return fails
 }
 
+/// Deque: both ends, growing, in order.
+func test_deque() -> int32 {
+    int32 fails = 0
+    Deque[int64] q = deque[int64]()
+    fails += expect(q.is_empty() && q.front() == null, "deque starts empty")
+    int64 i = 0
+    while (i < 100) {
+        q.push_back(i)
+        i += 1
+    }
+    q.push_front(-1)
+    fails += expect(q.len() == 101 && q.get(0) == -1 && q.get(100) == 99, "deque grows in order")
+    fails += expect(q.pop_front() == -1 && q.pop_back() == 99 && q.len() == 99, "deque pops both ends")
+    // Wrap around the ring: take from the front, add at the back.
+    i = 0
+    while (i < 50) {
+        discard q.pop_front()
+        q.push_back(1000 + i)
+        i += 1
+    }
+    List[int64] all = q.to_list()
+    fails += expect(all.len() == 99 && all.get(0) == 50 && all.get(98) == 1049 && (q.back() ?? 0) == 1049, "deque wraps around")
+    Deque[str] s = deque[str]()
+    s.push_back("a string long enough to live on the heap")
+    s.push_front("front")
+    fails += expect(s.pop_back() == "a string long enough to live on the heap" && s.len() == 1, "deque of str")
+    return fails
+}
+
+/// Counter and OrderedMap.
+func test_counter_and_ordered() -> int32 {
+    int32 fails = 0
+    Counter c = counter()
+    for (w in ["b", "a", "b", "c", "b", "a"]) {
+        c.add(w)
+    }
+    c.add_n("c", 5)
+    fails += expect(c.count("b") == 3 && c.count("z") == 0 && c.total() == 11 && c.len() == 3, "counter counts")
+    List[str] top = c.most_common(2)
+    fails += expect(top.len() == 2 && top.get(0) == "c" && top.get(1) == "b", "counter most_common")
+    fails += expect(c.keys().get(0) == "b", "counter keeps first-seen order")
+
+    OrderedMap[int32] m = ordered_map[int32]()
+    m.insert("zeta", 1)
+    m.insert("alpha", 2)
+    m.insert("mid", 3)
+    m.insert("zeta", 9)
+    List[str] ks = m.keys()
+    fails += expect(ks.len() == 3 && ks.get(0) == "zeta" && ks.get(1) == "alpha" && (m.get("zeta") ?? 0) == 9, "ordered_map keeps order")
+    fails += expect(m.remove("alpha") && !m.remove("alpha") && m.len() == 2 && m.keys().get(1) == "mid" && (m.get("mid") ?? 0) == 3, "ordered_map remove")
+    fails += expect(m.get("nope") == null && !m.contains("alpha"), "ordered_map absent keys")
+    return fails
+}
+
 /// Run every check; print PASS, or fail the program with the number that
 /// failed.
 func main() -> void {
@@ -127,6 +182,8 @@ func main() -> void {
     fails += test_building()
     fails += test_aggregation()
     fails += test_counting()
+    fails += test_deque()
+    fails += test_counter_and_ordered()
     if (fails > 0) {
         fail("FAIL: {fails} check(s) failed")
     }

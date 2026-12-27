@@ -8,9 +8,9 @@ written in Stenopos itself.
 | Module | Description | Status |
 |--------|-------------|--------|
 | `string` | Text utilities: split/join, trim, case, pad, search, char classes | **Implemented + tested** |
-| `math` | abs/sign/min/max/clamp (generic), gcd/lcm, pow_int, floor/ceil/round, sqrt (Newton's method), isqrt (exact integer square root), pi/e/tau | **Implemented + tested** |
+| `math` | abs/sign/min/max/clamp (generic), gcd/lcm, pow_int, floor/ceil/round, sqrt (Newton's method), isqrt (exact integer square root), pi/e/tau, popcount/floor_mod/mul_mod/power_mod, `Fraction` (exact rationals over int64) | **Implemented + tested** |
 | `list` | Generic `List[T]` helpers: first/last, contains/index_of/count, copy/concat/fill/reverse/take/drop | **Implemented + tested** |
-| `collections` | Typed List helpers: range, sum/min/max, count, concat, slice | **Implemented + tested** |
+| `collections` | Typed List helpers: range, sum/min/max, count, concat, slice; `Deque[T]` (both ends in O(1)), `Counter`, `OrderedMap[V]` (str keys, insertion order) | **Implemented + tested** |
 | `sort` | Sorting and searching | **Implemented + tested** |
 | `heap` | A binary heap in a `List[T]` with your own order: `heap_push`, `heap_pop` (priority queues: Dijkstra, A*) | **Implemented + tested** |
 | `algo` | `unique` (drop consecutive duplicates) for any element type | **Implemented + tested** |
