@@ -74,6 +74,20 @@ pub func header_of(List[str] headers, str name) -> str? {
     return null
 }
 
+/// Does a `Transfer-Encoding` line end in whitespace (`chunked `)? RFC 9110
+/// trims it, but Python's http.client and others don't, and two readers
+/// framing one body two ways is how requests and responses are smuggled: so
+/// std.http refuses it (httpfuzz seed 330).
+pub func te_padded(List[str] headers) -> bool {
+    for (h in headers) {
+        int64 colon = h.index_of(":")
+        if (colon > 0 && h.substring(0, colon).trim().to_lower() == "transfer-encoding") {
+            return h.ends_with(" ") || h.ends_with("\t")
+        }
+    }
+    return false
+}
+
 /// A response with `body` and its content type.
 pub func response(int32 status, str content_type, str body) -> Response {
     List[str] h = list_new()
@@ -476,6 +490,10 @@ pub struct HttpConn {
         }
         if (te != null && length >= 0) {
             this.refuse(400, "both Transfer-Encoding and Content-Length\n")
+            return null
+        }
+        if (te_padded(headers)) {
+            this.refuse(400, "Transfer-Encoding with trailing whitespace\n")
             return null
         }
         if (te != null && te!!.to_lower() != "chunked") {
@@ -995,6 +1013,9 @@ pub struct ResponseReader {
         } else if (te != null) {
             if (length != 0 - 1) {
                 throw("http " + this.url + ": both Transfer-Encoding and Content-Length")
+            }
+            if (te_padded(this.headers)) {
+                throw("http " + this.url + ": Transfer-Encoding with trailing whitespace")
             }
             if (te!!.to_lower() != "chunked") {
                 throw("http " + this.url + ": unsupported transfer coding: " + te!!)

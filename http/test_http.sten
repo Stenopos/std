@@ -96,6 +96,9 @@ func canned(str path) -> str {
     if (path == "/short") {
         return "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"
     }
+    if (path == "/padded-te") {
+        return "HTTP/1.1 503 Busy\r\nTransfer-Encoding: chunked \r\n\r\n1\r\nO\r\n0\r\n\r\n"
+    }
     if (path == "/cut-chunked") {
         return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"
     }
@@ -363,6 +366,8 @@ func main() -> void {
     fails += expect(ch_in.index_of("\"got\": \"hello world\"") >= 0, "a chunked request body (with an extension and a trailer)")
     str both = raw_exchange(port, "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
     fails += expect(both.starts_with("HTTP/1.1 400 "), "Transfer-Encoding with Content-Length: 400")
+    str padded_te = raw_exchange(port, "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked \r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+    fails += expect(padded_te.starts_with("HTTP/1.1 400 "), "Transfer-Encoding with trailing whitespace: 400 (httpfuzz seed 330)")
     str twice = raw_exchange(port, "POST /echo HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd")
     fails += expect(twice.starts_with("HTTP/1.1 400 "), "two different Content-Lengths: 400")
     str bare = raw_exchange(port, "GET /healthz HTTP/1.1\nHost: x\r\n\r\n")
@@ -445,6 +450,8 @@ func main() -> void {
     fails += expect(err.ends_with("the chunked body ended before its last chunk"), "a chunked body without its last chunk throws: " + err)
     err = fetch_error(cbase + "/cut-chunk", 65536, cast[int64](16777216))
     fails += expect(err.ends_with("the chunked body ended before its last chunk"), "a chunk cut off mid-way throws: " + err)
+    err = fetch_error(cbase + "/padded-te", 65536, cast[int64](16777216))
+    fails += expect(err.ends_with("Transfer-Encoding with trailing whitespace"), "a response's padded Transfer-Encoding throws: " + err)
     err = fetch_error(cbase + "/cut-trailers", 65536, cast[int64](16777216))
     fails += expect(err.ends_with("the chunked body ended before its trailers did"), "a chunked body cut off in its trailers throws: " + err)
     fails += expect(throws_parse("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc"), "parse_response: a short Content-Length body throws")
