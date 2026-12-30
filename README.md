@@ -38,6 +38,7 @@ written in Stenopos itself.
 | `crypto.chacha20poly1305` | ChaCha20, Poly1305 and the AEAD (RFC 8439): `chacha20poly1305_seal`/`_open` (the tag is checked in constant time before anything is decrypted; a forgery throws) | **Implemented + tested** |
 | `crypto.ed25519` | Ed25519 signature verification (RFC 8032; rejects non-canonical S) | **Implemented + tested** |
 | `crypto.sshsig` | SSH signatures (`ssh-keygen -Y sign`) for ssh-ed25519 keys: namespace- and key-bound verification | **Implemented + tested** |
+| `crypto.age` | File encryption in the age v1 format, interchangeable with the `age` tool (checked against age 1.1.1): `generate`, `parse_identity`/`parse_recipient` (`AGE-SECRET-KEY-1…`, `age1…`), `encrypt` to X25519 recipients, `encrypt_passphrase` (scrypt), `decrypt`, `decrypt_passphrase` with a bound on the work a file may ask for. Binary format only (no armor yet) | **Implemented + tested** |
 | `random` | A seeded, deterministic pseudo-random number generator (not for secrets: see `crypto.random`) | **Implemented + tested** |
 | `logging` | Leveled logging (TRACE..FATAL) to the console or a file, with component tags | **Implemented + tested** |
 | `testing` | A tiny unit-test framework: expect / expect_eq / expect_true / expect_false / report | **Implemented + tested** |

@@ -1,0 +1,157 @@
+/// Tests for std.crypto.age: what goes in comes out under the right key only;
+/// a changed or cut file doesn't open; a passphrase opens what it sealed and
+/// refuses too much work; and a file the age tool (1.1.1) wrote opens here.
+module std.crypto.age_tests
+
+import std.crypto.age.{Identity, generate, parse_identity, parse_recipient, encrypt, encrypt_passphrase, decrypt, decrypt_passphrase}
+import std.hex.{hex_decode}
+
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   {name}")
+        return 0
+    }
+    println("  FAIL {name}")
+    return 1
+}
+
+func data(int64 n) -> List[int32] {
+    List[int32] b = list_new()
+    int64 i = 0
+    while (i < n) {
+        b.push(cast[int32]((i * 7 + 3) % 256))
+        i += 1
+    }
+    return b
+}
+
+func same(List[int32] a, List[int32] b) -> bool {
+    if (a.len() != b.len()) {
+        return false
+    }
+    int64 i = 0
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+func opens(List[Identity] ids, List[int32] f) -> bool {
+    try {
+        discard decrypt(ids, f)
+        return true
+    } catch (Error e) {
+        return false
+    }
+}
+
+func text(List[int32] b) -> str {
+    str s = ""
+    for (x in b) {
+        s = s + str_from_byte(x)
+    }
+    return s
+}
+
+func test_keys() -> int32 {
+    int32 fails = 0
+    Identity id = generate()
+    str s = id.to_string()
+    fails += expect(s.starts_with("AGE-SECRET-KEY-1") && s.len() == 74, "an identity reads AGE-SECRET-KEY-1...")
+    fails += expect(parse_identity(s).recipient() == id.recipient() && id.recipient().starts_with("age1") && id.recipient().len() == 62, "an identity round-trips; its recipient is age1...")
+    bool typo = false
+    try {
+        discard parse_recipient(id.recipient().substring(0, 61) + "q")
+    } catch (Error e) {
+        typo = true
+    }
+    fails += expect(typo || id.recipient().ends_with("q"), "a recipient with a changed character is refused (bech32 checksum)")
+    return fails
+}
+
+func test_sealed_to_keys() -> int32 {
+    int32 fails = 0
+    Identity a = generate()
+    Identity b = generate()
+    Identity c = generate()
+    bool all = true
+    for (n in [0, 1, 65535, 65536, 65537, 140000]) {
+        List[int32] d = data(cast[int64](n))
+        List[int32] f = encrypt([a.recipient(), b.recipient()], d)
+        if (!same(decrypt([b], f), d) || !same(decrypt([c, a], f), d) || opens([c], f)) {
+            all = false
+        }
+    }
+    fails += expect(all, "sealed to two keys: either opens it, a third doesn't (0 to 140000 bytes, across chunk ends)")
+    return fails
+}
+
+func test_changes_caught() -> int32 {
+    int32 fails = 0
+    Identity a = generate()
+    List[int32] f = encrypt([a.recipient()], data(70000))
+    bool caught = true
+    for (at in [30, f.len() - 5, 200]) {
+        List[int32] g = f.clone()
+        g[at] = g[at] ^ 1
+        if (opens([a], g)) {
+            caught = false
+        }
+    }
+    fails += expect(caught, "a byte changed in the header or the payload is caught")
+    List[int32] cut = list_new()
+    int64 i = 0
+    int64 header = f.len() - 70000 - 2 * 16 - 16
+    while (i < header + 16 + 65536 + 16) {
+        cut.push(f[i])
+        i += 1
+    }
+    fails += expect(!opens([a], cut), "a file cut at a chunk's end doesn't open (the last chunk is marked)")
+    return fails
+}
+
+func test_passphrase() -> int32 {
+    int32 fails = 0
+    List[int32] d = data(1000)
+    List[int32] f = encrypt_passphrase("correct horse battery staple", d, 10)
+    fails += expect(same(decrypt_passphrase("correct horse battery staple", f, 22), d), "a passphrase opens what it sealed")
+    bool wrong = false
+    try {
+        discard decrypt_passphrase("incorrect horse", f, 22)
+    } catch (Error e) {
+        wrong = true
+    }
+    bool too_hard = false
+    try {
+        discard decrypt_passphrase("correct horse battery staple", f, 9)
+    } catch (Error e) {
+        too_hard = true
+    }
+    fails += expect(wrong && too_hard, "a wrong passphrase, and more work than allowed, are refused")
+    return fails
+}
+
+/// A file the age tool (1.1.1, Debian bookworm) sealed to its own key.
+func test_from_age() -> int32 {
+    Identity theirs = parse_identity("AGE-SECRET-KEY-1PJVWRVYWMG5QR4QFJT8A0V2TL7UZXM952VPTKCP258ARWNWSLLLQUL66QR")
+    List[int32] f = hex_decode("6167652d656e6372797074696f6e2e6f72672f76310a2d3e2058323535313920572f76587432705747567056744c634b644f48572f4f713371547057627a5379782f4e67566a4e6d6148550a652f587333436a4c5170414470453046416d714d5250465659542b646f382f4350766f4d6b706a2b67796b0a2d2d2d206a6d615a514e5449643756554767776a3537686257586e6d7a55446a436837494e41385a6252586f75704d0a729b551723f8aaa3b99ceccc204afdb799ada45f035f59531c12e2bd3a10a04da910e443b8f135cbfa4f2100b424")
+    return expect(text(decrypt([theirs], f)) == "hello from age", "a file the age tool wrote opens here")
+}
+
+func main() -> void {
+    int32 fails = 0
+    println("std.crypto.age tests:")
+    fails += test_keys()
+    fails += test_sealed_to_keys()
+    fails += test_changes_caught()
+    fails += test_passphrase()
+    fails += test_from_age()
+    if (fails > 0) {
+        fail("FAIL: {fails} check(s) failed")
+    }
+    println("PASS: all std.crypto.age checks passed")
+}

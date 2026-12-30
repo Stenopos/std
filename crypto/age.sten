@@ -1,0 +1,599 @@
+/// Stenopos standard library — file encryption in the age v1 format
+/// (age-encryption.org/v1), on std.crypto, with no `age` binary and no C
+/// (ADR-0084 §6). Files it writes open with `age` and `rage`, and theirs
+/// open here (checked against age 1.1.1).
+///
+///   Identity me = generate()
+///   str to = me.recipient()                       // age1...
+///   List[int32] sealed = encrypt([to], data)
+///   List[int32] back = decrypt([me], sealed)
+///
+///   List[int32] locked = encrypt_passphrase("correct horse", data, 18)
+///   List[int32] again = decrypt_passphrase("correct horse", locked, 22)
+///
+/// A file is a header and a payload. The header gives the file key (16
+/// random bytes) to each recipient: for an X25519 recipient, sealed with a
+/// key from an ephemeral X25519 exchange; for a passphrase, with a key from
+/// scrypt. An HMAC over the header, keyed from the file key, says nobody
+/// changed it. The payload is the data in 64 KiB chunks, each sealed with
+/// ChaCha20-Poly1305 under a key from the file key and a random nonce; the
+/// last chunk is marked, so a file cut short doesn't open.
+///
+/// Bytes are List[int32] of 0..255, as in std.crypto. Every failure throws
+/// ("age: ..."): a wrong key, a damaged or changed file, a malformed one.
+/// The binary format only: the ASCII armor ("-----BEGIN AGE ENCRYPTED
+/// FILE-----") is not read or written yet.
+module std.crypto.age
+
+import std.crypto.x25519.{x25519_base, x25519_shared}
+import std.crypto.hkdf.{hkdf_sha256}
+import std.crypto.hmac.{hmac_sha256, hmac_sha256_verify}
+import std.crypto.chacha20poly1305.{chacha20poly1305_seal, chacha20poly1305_open}
+import std.crypto.scrypt.{scrypt}
+import std.crypto.random.{random_bytes}
+import std.base64.{base64_encode, base64_decode}
+import std.string.{contains, to_upper, to_lower, last_index_of}
+
+const str INTRO = "age-encryption.org/v1"
+const int64 CHUNK = 65536
+const int64 TAG = 16
+
+// The most work a passphrase may ask for when the caller gives no limit:
+// scrypt with N = 2^22 takes a few seconds and 4 GiB.
+pub const int64 DEFAULT_MAX_WORK = 22
+
+// An X25519 identity: the secret key a file's recipient opens it with.
+pub struct Identity {
+    List[int32] secret
+
+    // Its public half, the recipient string files are sealed to: "age1...".
+    pub func recipient() -> str {
+        return bech32_encode("age", x25519_base(this.secret))
+    }
+
+    // The identity as age writes it: "AGE-SECRET-KEY-1...".
+    pub func to_string() -> str {
+        return bech32_encode("age-secret-key-", this.secret).to_upper()
+    }
+}
+
+// A new identity from the system's random source.
+pub func generate() -> Identity {
+    return Identity { secret: random_bytes(32) }
+}
+
+// An identity from its "AGE-SECRET-KEY-1..." form.
+pub func parse_identity(str s) -> Identity {
+    List[int32] k = bech32_decode("age-secret-key-", s)
+    if (k.len() != 32) {
+        throw("age: an identity is 32 bytes, this one {k.len()}")
+    }
+    return Identity { secret: k }
+}
+
+// The X25519 public key of a recipient "age1...".
+pub func parse_recipient(str s) -> List[int32] {
+    List[int32] k = bech32_decode("age", s)
+    if (k.len() != 32) {
+        throw("age: a recipient is 32 bytes, this one {k.len()}")
+    }
+    return k
+}
+
+// --- the header's parts -----------------------------------------------
+
+pub struct Stanza {
+    pub str kind
+    pub List[str] args
+    pub List[int32] body
+}
+
+struct Header {
+    List[Stanza] stanzas
+    int64 mac_end            // the header's bytes up to and including "---"
+    List[int32] mac
+    int64 payload            // where the payload starts
+}
+
+// --- encrypting --------------------------------------------------------
+
+// `plaintext` sealed to every recipient ("age1..." strings): any one of
+// their identities opens it.
+pub func encrypt(List[str] recipients, List[int32] plaintext) -> List[int32] {
+    if (recipients.len() == 0) {
+        throw("age: no recipients")
+    }
+    List[int32] file_key = random_bytes(16)
+    str header = INTRO + "\n"
+    for (r in recipients) {
+        List[int32] pk = parse_recipient(r)
+        List[int32] eph = random_bytes(32)
+        List[int32] share = x25519_base(eph)
+        List[int32] shared = x25519_shared(eph, pk)
+        List[int32] wrap = hkdf_sha256(concat(share, pk), shared, bytes_of("age-encryption.org/v1/X25519"), 32)
+        List[int32] body = chacha20poly1305_seal(wrap, zeros(12), list_new(), file_key)
+        header = header + "-> X25519 " + b64(share) + "\n" + wrap_lines(b64(body))
+    }
+    return finish(header, file_key, plaintext)
+}
+
+// `plaintext` sealed with a passphrase; `work` is scrypt's log2(N) (age's
+// default is 18: about a second).
+pub func encrypt_passphrase(str passphrase, List[int32] plaintext, int64 work) -> List[int32] {
+    if (work < 1 || work > 30) {
+        throw("age: the passphrase work factor must be 1 to 30, not {work}")
+    }
+    List[int32] file_key = random_bytes(16)
+    List[int32] salt = random_bytes(16)
+    List[int32] key = scrypt_key(passphrase, salt, work)
+    List[int32] body = chacha20poly1305_seal(key, zeros(12), list_new(), file_key)
+    str header = INTRO + "\n-> scrypt " + b64(salt) + " {work}\n" + wrap_lines(b64(body))
+    return finish(header, file_key, plaintext)
+}
+
+// The header's MAC line, then the payload.
+func finish(str header_lines, List[int32] file_key, List[int32] plaintext) -> List[int32] {
+    str header = header_lines + "---"
+    List[int32] mac = hmac_sha256(hkdf_sha256(list_new(), file_key, bytes_of("header"), 32), bytes_of(header))
+    List[int32] out = bytes_of(header + " " + b64(mac) + "\n")
+    List[int32] nonce = random_bytes(16)
+    List[int32] pkey = hkdf_sha256(nonce, file_key, bytes_of("payload"), 32)
+    append(mut out, nonce)
+    int64 at = 0
+    int64 counter = 0
+    bool more = true
+    while (more) {
+        int64 end = at + CHUNK
+        if (end >= plaintext.len()) {
+            end = plaintext.len()
+            more = false
+        }
+        append(mut out, chacha20poly1305_seal(pkey, chunk_nonce(counter, !more), list_new(), slice(plaintext, at, end)))
+        at = end
+        counter += 1
+    }
+    return out
+}
+
+// --- decrypting --------------------------------------------------------
+
+// The file key from a stanza's body, or null when `wrap` doesn't open it.
+func try_open(List[int32] wrap, List[int32] body) -> List[int32]? {
+    try {
+        List[int32] k = chacha20poly1305_open(wrap, zeros(12), list_new(), body)
+        if (k.len() != 16) {
+            return null
+        }
+        return k
+    } catch (Error e) {
+        return null
+    }
+}
+
+// The plaintext of `file`, opened by whichever identity it was sealed to.
+pub func decrypt(List[Identity] identities, List[int32] file) -> List[int32] {
+    Header h = read_header(file)
+    for (s in h.stanzas) {
+        if (s.kind == "scrypt") {
+            throw("age: the file is sealed with a passphrase, not to a key")
+        }
+    }
+    for (id in identities) {
+        List[int32] ours = x25519_base(id.secret)
+        for (s in h.stanzas) {
+            if (s.kind == "X25519") {
+                if (s.args.len() != 1) {
+                    throw("age: an X25519 stanza takes one argument")
+                }
+                List[int32] share = unb64(s.args[0])
+                if (share.len() != 32 || s.body.len() != 32) {
+                    throw("age: a malformed X25519 stanza")
+                }
+                List[int32] shared = x25519_shared(id.secret, share)
+                List[int32] wrap = hkdf_sha256(concat(share, ours), shared, bytes_of("age-encryption.org/v1/X25519"), 32)
+                List[int32]? key = try_open(wrap, s.body)
+                if (key != null) {
+                    return finish_open(h, key, file)
+                }
+            }
+        }
+    }
+    throw("age: no identity given opens this file")
+    return list_new()
+}
+
+// The plaintext of a file sealed with `passphrase`. `max_work` bounds the
+// scrypt work (log2 N) the file may ask for, so a hostile file can't take
+// hours and gigabytes: DEFAULT_MAX_WORK is a fair limit.
+pub func decrypt_passphrase(str passphrase, List[int32] file, int64 max_work) -> List[int32] {
+    Header h = read_header(file)
+    if (h.stanzas.len() != 1 || h.stanzas[0].kind != "scrypt") {
+        throw("age: the file isn't sealed with a passphrase (or not only with one)")
+    }
+    Stanza s = h.stanzas[0].clone()
+    if (s.args.len() != 2 || s.body.len() != 32) {
+        throw("age: a malformed scrypt stanza")
+    }
+    List[int32] salt = unb64(s.args[0])
+    int64 work = decimal(s.args[1])
+    if (salt.len() != 16) {
+        throw("age: the scrypt salt must be 16 bytes")
+    }
+    if (work > max_work) {
+        throw("age: the file asks for scrypt work {work}, more than the {max_work} allowed")
+    }
+    List[int32]? key = try_open(scrypt_key(passphrase, salt, work), s.body)
+    if (key == null) {
+        throw("age: wrong passphrase")
+    }
+    return finish_open(h, key!!, file)
+}
+
+// Check the header's MAC with the file key, then open the payload.
+func finish_open(Header h, List[int32] file_key, List[int32] file) -> List[int32] {
+    List[int32] hkey = hkdf_sha256(list_new(), file_key, bytes_of("header"), 32)
+    if (!hmac_sha256_verify(hkey, slice(file, 0, h.mac_end), h.mac)) {
+        throw("age: the header was changed (its MAC doesn't match)")
+    }
+    if (file.len() < h.payload + 16) {
+        throw("age: the payload's nonce is missing")
+    }
+    List[int32] nonce = slice(file, h.payload, h.payload + 16)
+    List[int32] pkey = hkdf_sha256(nonce, file_key, bytes_of("payload"), 32)
+    List[int32] out = list_new()
+    int64 at = h.payload + 16
+    int64 counter = 0
+    bool first = true
+    while (first || at < file.len()) {
+        int64 end = at + CHUNK + TAG
+        bool last = end >= file.len()
+        if (last) {
+            end = file.len()
+        }
+        if (end - at < TAG) {
+            throw("age: the payload is cut short")
+        }
+        if (end - at == TAG && !first) {
+            throw("age: the payload ends with an empty chunk")
+        }
+        List[int32] plain = list_new()
+        try {
+            plain = chacha20poly1305_open(pkey, chunk_nonce(counter, last), list_new(), slice(file, at, end))
+        } catch (Error e) {
+            throw("age: the payload is damaged, cut short or changed (chunk {counter})")
+        }
+        append(mut out, plain)
+        at = end
+        counter += 1
+        first = false
+    }
+    return out
+}
+
+// --- the header --------------------------------------------------------
+
+// The text of the line starting at `at` (without its "\n"), and where the
+// next one starts; throws when there is no "\n" or a byte isn't printable.
+func line_end(List[int32] f, int64 at) -> int64 {
+    int64 i = at
+    while (i < f.len()) {
+        if (f[i] == 10) {
+            return i
+        }
+        if (f[i] < 32 || f[i] > 126) {
+            throw("age: the header has a byte that isn't printable ASCII")
+        }
+        i += 1
+    }
+    throw("age: the header doesn't end")
+    return 0
+}
+
+func text(List[int32] f, int64 from, int64 to) -> str {
+    str s = ""
+    int64 i = from
+    while (i < to) {
+        s = s + str_from_byte(f[i])
+        i += 1
+    }
+    return s
+}
+
+func read_header(List[int32] f) -> Header {
+    int64 e = line_end(f, 0)
+    if (text(f, 0, e) != INTRO) {
+        throw("age: not an age file (no \"" + INTRO + "\" line)")
+    }
+    List[Stanza] stanzas = list_new()
+    int64 at = e + 1
+    while (true) {
+        e = line_end(f, at)
+        str line = text(f, at, e)
+        if (line.starts_with("--- ")) {
+            List[int32] mac = unb64(line.substring(4, line.len()))
+            if (mac.len() != 32) {
+                throw("age: the header's MAC is malformed")
+            }
+            if (stanzas.len() == 0) {
+                throw("age: the header has no recipients")
+            }
+            return Header { stanzas: stanzas, mac_end: at + 3, mac: mac, payload: e + 1 }
+        }
+        if (!line.starts_with("-> ")) {
+            throw("age: a header line is neither a stanza nor the MAC: " + line)
+        }
+        List[str] words = line.substring(3, line.len()).split(" ")
+        int64 wi = 0
+        while (wi < words.len()) {
+            if (words[wi].len() == 0) {
+                throw("age: a stanza has an empty argument")
+            }
+            wi += 1
+        }
+        str kind = words[0].clone()
+        List[str] args = list_new()
+        int64 i = 1
+        while (i < words.len()) {
+            args.push(words[i].clone())
+            i += 1
+        }
+        // The body: lines of 64 base64 characters, ended by a shorter one
+        // (perhaps empty).
+        str body64 = ""
+        at = e + 1
+        bool more = true
+        while (more) {
+            e = line_end(f, at)
+            str bl = text(f, at, e)
+            if (bl.len() > 64) {
+                throw("age: a stanza body line is longer than 64 characters")
+            }
+            body64 = body64 + bl
+            at = e + 1
+            more = bl.len() == 64
+        }
+        if (kind == "scrypt" && stanzas.len() > 0) {
+            throw("age: a scrypt stanza must be the only one")
+        }
+        stanzas.push(Stanza { kind: kind, args: args, body: unb64(body64) })
+        if (stanzas.len() > 1 && stanzas[0].kind == "scrypt") {
+            throw("age: a scrypt stanza must be the only one")
+        }
+    }
+    return Header { stanzas: list_new(), mac_end: 0, mac: list_new(), payload: 0 }
+}
+
+// --- helpers -----------------------------------------------------------
+
+func scrypt_key(str passphrase, List[int32] salt, int64 work) -> List[int32] {
+    List[int32] s = bytes_of("age-encryption.org/v1/scrypt")
+    append(mut s, salt)
+    return scrypt(bytes_of(passphrase), s, cast[int64](1) << work, 8, 1, 32)
+}
+
+// The nonce of payload chunk `counter`: 11 bytes of big-endian counter,
+// then 1 for the last chunk, else 0.
+func chunk_nonce(int64 counter, bool last) -> List[int32] {
+    List[int32] n = zeros(12)
+    int64 c = counter
+    int64 i = 10
+    while (i >= 3) {
+        n[i] = cast[int32](c & 0xFF)
+        c = c >> 8
+        i -= 1
+    }
+    if (last) {
+        n[11] = 1
+    }
+    return n
+}
+
+// age's base64: the standard alphabet with no padding, and only the one
+// canonical spelling of each value.
+func b64(List[int32] b) -> str {
+    str s = base64_encode(b)
+    while (s.ends_with("=")) {
+        s = s.substring(0, s.len() - 1)
+    }
+    return s
+}
+
+func unb64(str s) -> List[int32] {
+    if (s.contains("=") || s.len() % 4 == 1) {
+        throw("age: malformed base64: " + s)
+    }
+    str padded = s.clone()
+    while (padded.len() % 4 != 0) {
+        padded = padded + "="
+    }
+    List[int32] b = list_new()
+    try {
+        b = base64_decode(padded)
+    } catch (Error e) {
+        throw("age: malformed base64: " + s)
+    }
+    if (b64(b) != s) {
+        throw("age: base64 that isn't canonical: " + s)
+    }
+    return b
+}
+
+// Body text in lines of 64 characters, the last one shorter (perhaps empty).
+func wrap_lines(str s) -> str {
+    str out = ""
+    int64 at = 0
+    while (at + 64 <= s.len()) {
+        out = out + s.substring(at, at + 64) + "\n"
+        at += 64
+    }
+    return out + s.substring(at, s.len()) + "\n"
+}
+
+func decimal(str s) -> int64 {
+    if (s.len() == 0 || s.len() > 2 || (s.len() == 2 && s.byte_at(0) == 48)) {
+        throw("age: a malformed number: " + s)
+    }
+    int64 v = 0
+    int64 i = 0
+    while (i < s.len()) {
+        int32 c = s.byte_at(i)
+        if (c < 48 || c > 57) {
+            throw("age: a malformed number: " + s)
+        }
+        v = v * 10 + cast[int64](c - 48)
+        i += 1
+    }
+    return v
+}
+
+func bytes_of(str s) -> List[int32] {
+    List[int32] b = list_new()
+    int64 i = 0
+    while (i < s.len()) {
+        b.push(s.byte_at(i))
+        i += 1
+    }
+    return b
+}
+
+func zeros(int64 n) -> List[int32] {
+    List[int32] b = list_new()
+    int64 i = 0
+    while (i < n) {
+        b.push(0)
+        i += 1
+    }
+    return b
+}
+
+func concat(List[int32] a, List[int32] b) -> List[int32] {
+    List[int32] out = a.clone()
+    append(mut out, b)
+    return out
+}
+
+func append(mut List[int32] out, List[int32] b) -> void {
+    for (x in b) {
+        out.push(x)
+    }
+}
+
+func slice(List[int32] b, int64 from, int64 to) -> List[int32] {
+    List[int32] out = list_new()
+    int64 i = from
+    while (i < to) {
+        out.push(b[i])
+        i += 1
+    }
+    return out
+}
+
+// --- bech32 (BIP 173), as age spells its keys --------------------------
+
+const str CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+func polymod(List[int32] values) -> int64 {
+    List[int64] gen = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
+    int64 chk = 1
+    for (v in values) {
+        int64 top = chk >> 25
+        chk = ((chk & 0x1ffffff) << 5) ^ cast[int64](v)
+        int64 i = 0
+        while (i < 5) {
+            if (((top >> i) & 1) != 0) {
+                chk = chk ^ gen[i]
+            }
+            i += 1
+        }
+    }
+    return chk
+}
+
+func hrp_expand(str hrp) -> List[int32] {
+    List[int32] out = list_new()
+    int64 i = 0
+    while (i < hrp.len()) {
+        out.push(hrp.byte_at(i) >> 5)
+        i += 1
+    }
+    out.push(0)
+    i = 0
+    while (i < hrp.len()) {
+        out.push(hrp.byte_at(i) & 31)
+        i += 1
+    }
+    return out
+}
+
+// Regroup bits: 8 to 5 (padding the end) or 5 to 8 (refusing padding
+// that isn't zero bits short of a byte).
+func regroup(List[int32] data, int32 from, int32 to, bool pad) -> List[int32] {
+    List[int32] out = list_new()
+    int64 acc = 0
+    int32 bits = 0
+    int64 mask = (cast[int64](1) << cast[int64](to)) - 1
+    for (v in data) {
+        acc = (acc << cast[int64](from)) | cast[int64](v)
+        bits += from
+        while (bits >= to) {
+            bits -= to
+            out.push(cast[int32]((acc >> cast[int64](bits)) & mask))
+        }
+    }
+    if (pad) {
+        if (bits > 0) {
+            out.push(cast[int32]((acc << cast[int64](to - bits)) & mask))
+        }
+    } else if (bits >= from || ((acc << cast[int64](to - bits)) & mask) != 0) {
+        throw("age: a key's bech32 data doesn't end on a byte")
+    }
+    return out
+}
+
+func bech32_encode(str hrp, List[int32] data) -> str {
+    List[int32] d = regroup(data, 8, 5, true)
+    List[int32] values = hrp_expand(hrp)
+    append(mut values, d)
+    append(mut values, zeros(6))
+    int64 pm = polymod(values) ^ 1
+    str out = hrp + "1"
+    for (v in d) {
+        out = out + CHARSET.substring(cast[int64](v), cast[int64](v) + 1)
+    }
+    int64 i = 0
+    while (i < 6) {
+        int64 c = (pm >> (5 * (5 - i))) & 31
+        out = out + CHARSET.substring(c, c + 1)
+        i += 1
+    }
+    return out
+}
+
+// The data of bech32 string `s` whose prefix must be `hrp` (in either
+// case, but one case throughout).
+func bech32_decode(str hrp, str s) -> List[int32] {
+    str low = s.to_lower()
+    if (low != s && s.to_upper() != s) {
+        throw("age: a key in mixed case")
+    }
+    int64 sep = low.last_index_of("1")
+    if (sep < 1 || low.substring(0, sep) != hrp || low.len() - sep - 1 < 6) {
+        throw("age: not a key of the kind wanted (\"" + hrp + "1...\")")
+    }
+    List[int32] d = list_new()
+    int64 i = sep + 1
+    while (i < low.len()) {
+        int64 v = CHARSET.index_of(low.substring(i, i + 1))
+        if (v < 0) {
+            throw("age: a key has a character bech32 doesn't use")
+        }
+        d.push(cast[int32](v))
+        i += 1
+    }
+    List[int32] values = hrp_expand(hrp)
+    append(mut values, d)
+    if (polymod(values) != 1) {
+        throw("age: a key's checksum is wrong (a typo?)")
+    }
+    return regroup(slice(d, 0, d.len() - 6), 5, 8, false)
+}
