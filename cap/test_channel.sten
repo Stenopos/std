@@ -1,0 +1,82 @@
+/// Tests for std.cap's channel: a capability moves to another task over a
+/// Unix socket with a message, and arrives as the receiver's own.
+module std.cap.channel_tests
+
+import std.cap.{Cap, Fd, Caps, CapChannel, CapListener, caps, listen_caps, connect_caps, create, open_read}
+import std.fs.{temp_dir, remove_all}
+import std.os.{exit}
+import std.time.{sleep_ms}
+
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   " + name)
+        return 0
+    }
+    println("  FAIL " + name)
+    return 1
+}
+
+/// Receive one message and its capability, read through it, and answer
+/// with what was read and a new capability of its own.
+@cap(Network)
+@cap(File)
+func server(CapListener l, str reply_path) -> void {
+    CapChannel ch = l.accept()
+    Caps got = caps()
+    bytes? m = ch.receive(mut got)
+    if (m == null) {
+        return
+    }
+    Cap[Fd] file = got.take(0)
+    bytes text = file.read(4096)
+    Caps back = caps()
+    Cap[Fd] made = create(reply_path)
+    made.write("from the server\n".to_bytes())
+    discard back.put(made)
+    ch.send(m!!.concat(" / ".to_bytes()).concat(text), mut back)
+}
+
+@cap(Network)
+@cap(File)
+func main() -> void {
+    int32 fails = 0
+    println("std.cap channel tests:")
+    str dir = temp_dir("std-capch")
+    str sock = dir + "/s"
+    str path = dir + "/given.txt"
+    Cap[Fd] w = create(path)
+    w.write("the file's text".to_bytes())
+    CapListener l = listen_caps(sock)
+    spawn server(l, dir + "/reply.txt")
+    CapChannel ch = connect_caps(sock)
+    Caps send = caps()
+    discard send.put(open_read(path))
+    int32 slot = send.count()
+    Caps reply = caps()
+    ch.send("hello".to_bytes(), mut send)
+    bytes? back = ch.receive(mut reply)
+    fails += expect(back != null && back!!.to_str() == "hello / the file's text", "the server read the file through the capability it was sent: " + (back ?? "".to_bytes()).to_str())
+    fails += expect(reply.count() == 1 && reply.has(0) && !reply.has(1), "one capability came back")
+    if (true) {
+        Cap[Fd] mine = reply.take(0)
+        mine.write("and from the client\n".to_bytes())
+    }
+    Cap[Fd] check = open_read(dir + "/reply.txt")
+    bytes both = check.read(4096)
+    fails += expect(both.to_str() == "from the server\nand from the client\n", "the capability the server sent back writes to the server's file: " + both.to_str())
+    fails += expect(!reply.has(0), "a capability is taken once")
+    str empty = ""
+    try {
+        discard reply.take(0)
+    } catch (Malformed e) {
+        empty = e.message.clone()
+    }
+    fails += expect(empty == "no capability in slot 0", "taking an empty slot throws: " + empty)
+    fails += expect(slot == 0, "the sender's Caps counts what it received, not what it put")
+    remove_all(dir)
+    if (fails > 0) {
+        println("FAIL: {fails}")
+        exit(1)
+    }
+    println("PASS")
+}

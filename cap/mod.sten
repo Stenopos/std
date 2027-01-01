@@ -13,8 +13,10 @@
 ///     log.write("started\n".to_bytes())
 ///     keep(log)                       // moved: `log` is gone here
 ///
-/// A capability passes to another process over a Unix socket (std.ipc);
-/// on Stenopos OS the same values are L0's capabilities.
+/// A capability passes to another process with a message on a
+/// `CapChannel` (a Unix socket): it moves out of the sender, which can't
+/// use it after, and arrives as a new `Cap` in the receiver. On Stenopos
+/// OS the same values are L0's capabilities.
 module std.cap
 
 import std.error.{error}
@@ -87,4 +89,191 @@ func opened(int32 fd, str path) -> Cap[Fd] {
         throw(error("IoError", "open " + path + ": " + fs_error()))
     }
     return Cap[Fd] { fd: fd }
+}
+
+/// The capabilities travelling with one message, at most four: those put
+/// in to be sent, and those that came with a message received, until
+/// taken. One not taken is closed with the `Caps` (or the next message).
+@unique
+pub struct Caps {
+    List[Cap[Fd]] out
+    List[int32] got
+
+    /// Put `c` in the next message sent: its slot number. It moves in.
+    pub mut func put(Cap[Fd] c) -> int32 {
+        if (this.out.len() >= 4) {
+            throw(error("Transport", "a message carries at most four capabilities"))
+        }
+        this.out.push(c)
+        return cast[int32](this.out.len()) - 1
+    }
+
+    /// Is there a capability in slot `i` of the message received?
+    pub func has(int32 i) -> bool {
+        return i >= 0 && cast[int64](i) < this.got.len() && this.got.get(cast[int64](i)) >= 0
+    }
+
+    /// The capability in slot `i` of the message received, taken out (it is
+    /// now the caller's). Throws `Malformed` when the slot is empty.
+    pub mut func take(int32 i) -> Cap[Fd] {
+        if (!this.has(i)) {
+            throw(error("Malformed", "no capability in slot {i}"))
+        }
+        int32 fd = this.got.get(cast[int64](i))
+        this.got.set(cast[int64](i), 0 - 1)
+        return Cap[Fd] { fd: fd }
+    }
+
+    /// How many capabilities came with the message received.
+    pub func count() -> int32 {
+        return cast[int32](this.got.len())
+    }
+}
+
+impl Drop for Caps {
+    @cap(File)
+    mut func drop() -> void {
+        for (fd in this.got) {
+            if (fd >= 0) {
+                discard fs_close(fd)
+            }
+        }
+    }
+}
+
+/// An empty `Caps`.
+pub func caps() -> Caps {
+    return Caps { out: list_new(), got: list_new() }
+}
+
+/// What a client generated for an interface with `Cap[..]` parameters or
+/// results needs (ADR-0087 §3.5): a call that carries capabilities both
+/// ways, `caps.put` before it and `caps.take` after.
+pub trait CapTransport {
+    mut func call_caps(bytes request, mut Caps caps) -> bytes
+}
+
+/// A connection between two processes that carries messages, each with up
+/// to four capabilities (a Unix socket; SCM_RIGHTS).
+@unique
+pub struct CapChannel {
+    int32 sock
+
+    /// Send `m` with the capabilities put in `caps`: they leave this process
+    /// (what the receiver gets are its own), and `caps` is empty after.
+    @cap(Network)
+    @cap(File)
+    pub mut func send(bytes m, mut Caps caps) -> void {
+        List[int32] fds = [0 - 1, 0 - 1, 0 - 1, 0 - 1]
+        int64 i = 0
+        while (i < caps.out.len()) {
+            fds.set(i, caps.out.get(i).fd)
+            i += 1
+        }
+        if (unix_send(this.sock, m.raw, fds.get(0), fds.get(1), fds.get(2), fds.get(3)) < 0) {
+            throw(error("Transport", "send: " + fs_error()))
+        }
+        caps.out.clear()           // the sent ones are the receiver's now: closed here
+    }
+
+    /// The next message, its capabilities in `caps` (any from the last one
+    /// not taken are closed); null when the other side has closed.
+    @cap(Network)
+    @cap(File)
+    @tainted
+    pub mut func receive(mut Caps caps) -> bytes? {
+        str got = unix_recv(this.sock, 65536)
+        for (old in caps.got) {
+            if (old >= 0) {
+                discard fs_close(old)
+            }
+        }
+        caps.got.clear()
+        int32 i = 0
+        while (i < 4) {
+            int32 fd = unix_recv_fd(i)
+            if (fd >= 0) {
+                caps.got.push(fd)
+            }
+            i += 1
+        }
+        if (got == "") {
+            if (fs_error() != "") {
+                throw(error("Transport", "receive: " + fs_error()))
+            }
+            return null
+        }
+        return bytes { raw: got }
+    }
+}
+
+impl CapTransport for CapChannel {
+    /// Send a request with its capabilities and wait for the reply and its.
+    @cap(Network)
+    @cap(File)
+    mut func call_caps(bytes request, mut Caps caps) -> bytes {
+        this.send(request, mut caps)
+        bytes? r = this.receive(mut caps)
+        if (r == null) {
+            throw(error("Transport", "the other side closed the connection"))
+        }
+        return r!!
+    }
+}
+
+impl Drop for CapChannel {
+    @cap(File)
+    mut func drop() -> void {
+        if (this.sock >= 0) {
+            discard fs_close(this.sock)
+        }
+    }
+}
+
+/// A listening socket at a path, whose connections are `CapChannel`s.
+@unique
+pub struct CapListener {
+    int32 sock
+
+    /// The next connection.
+    @cap(Network)
+    @cap(File)
+    pub func accept() -> CapChannel {
+        int32 c = unix_accept(this.sock)
+        if (c < 0) {
+            throw(error("Transport", "accept: " + fs_error()))
+        }
+        return CapChannel { sock: c }
+    }
+}
+
+impl Drop for CapListener {
+    @cap(File)
+    mut func drop() -> void {
+        if (this.sock >= 0) {
+            discard fs_close(this.sock)
+        }
+    }
+}
+
+/// Listen at `path` (a new socket file; remove it when done).
+@cap(Network)
+@cap(File)
+pub func listen_caps(str path) -> CapListener {
+    int32 s = unix_listen(path)
+    if (s < 0) {
+        throw(error("Transport", "listen " + path + ": " + fs_error()))
+    }
+    return CapListener { sock: s }
+}
+
+/// Connect to the listener at `path`.
+@cap(Network)
+@cap(File)
+pub func connect_caps(str path) -> CapChannel {
+    int32 s = unix_connect(path)
+    if (s < 0) {
+        throw(error("Transport", "connect " + path + ": " + fs_error()))
+    }
+    return CapChannel { sock: s }
 }
