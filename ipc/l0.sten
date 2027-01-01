@@ -1,0 +1,100 @@
+/// How an interface's messages travel on L0, the Stenopos OS nucleus
+/// (design ADR-0086 §3.6). A call carries four words in registers and, when
+/// the message doesn't fit in them, a part in the caller's IPC buffer, which
+/// L0 copies into the receiver's own buffer (at most one page).
+///
+/// - A message of at most 40 bytes with at most 3 handle slots goes in the
+///   registers: word 0 packs its header (interface, method, kind, length,
+///   slots), words 1 to 3 are its next 24 bytes. `add(int64)` and most
+///   control calls fit, and no memory but the registers is touched.
+/// - A longer one goes whole in the buffer part; the words are then 0.
+///
+/// `to_l0` and `from_l0` are the two directions; the system call itself is
+/// the L0 transport's (it comes with the first Stenopos programs on L0).
+/// `from_l0` rebuilds the message's bytes; the generated validator then
+/// checks them like any other.
+module std.ipc.l0
+
+import std.error.{error}
+
+/// The most a message in the registers may be.
+pub const int64 REGISTER_BYTES = 40
+/// The most a buffer part may be: one page.
+pub const int64 PART_MAX = 4096
+
+/// A message as L0 carries it.
+pub struct L0Message {
+    pub int64 w0
+    pub int64 w1
+    pub int64 w2
+    pub int64 w3
+    /// The buffer part (empty when the message is in the registers).
+    pub bytes part
+}
+
+/// Message `m` (an interface's wire bytes) as L0 carries it. Throws
+/// `Transport` for one over a page.
+pub func to_l0(bytes m) -> L0Message {
+    if (m.len() < 16) {
+        throw(error("Transport", "a message of {m.len()} bytes has no header"))
+    }
+    if (m.len() > PART_MAX) {
+        throw(error("Transport", "a message of {m.len()} bytes is over L0's page"))
+    }
+    int64 slots = le(m, 12, 4)
+    if (m.len() > REGISTER_BYTES || slots > 3) {
+        return L0Message { w0: 0, w1: 0, w2: 0, w3: 0, part: m.clone() }
+    }
+    // interface (32 bits) | method (16) | kind (4) | length (6) | slots (2)
+    int64 w0 = le(m, 0, 4) | (le(m, 4, 2) << 32) | ((le(m, 6, 2) & 15) << 48) | (m.len() << 52) | (slots << 58)
+    return L0Message { w0: w0, w1: le(m, 16, 8), w2: le(m, 24, 8), w3: le(m, 32, 8), part: "".to_bytes() }
+}
+
+/// The message's bytes from what L0 delivered. Throws `Malformed` for a
+/// word 0 that can't be a header (the validator checks the rest).
+pub func from_l0(L0Message x) -> bytes {
+    if (x.part.len() > 0) {
+        return x.part.clone()
+    }
+    int64 len = (x.w0 >> 52) & 63
+    if (len < 16 || len > REGISTER_BYTES) {
+        throw(error("Malformed", "word 0 gives a length of {len}"))
+    }
+    List[int32] out = list_new()
+    put(mut out, x.w0 & 4294967295, 4)          // interface
+    put(mut out, (x.w0 >> 32) & 65535, 2)       // method
+    put(mut out, (x.w0 >> 48) & 15, 2)          // kind
+    put(mut out, len, 4)                        // length
+    put(mut out, (x.w0 >> 58) & 3, 4)           // slots
+    put(mut out, x.w1, 8)
+    put(mut out, x.w2, 8)
+    put(mut out, x.w3, 8)
+    while (out.len() > len) {
+        discard out.pop()
+    }
+    return bytes_of(out)
+}
+
+/// The `size`-byte little-endian number at `off` in `m` (0 past its end).
+func le(bytes m, int64 off, int64 size) -> int64 {
+    int64 v = 0
+    int64 i = size - 1
+    while (i >= 0) {
+        int64 b = 0
+        if (off + i < m.len()) {
+            b = cast[int64](m.get(off + i))
+        }
+        v = (v << 8) | b
+        i -= 1
+    }
+    return v
+}
+
+/// Append `v`'s low `size` bytes, little-endian.
+func put(mut List[int32] out, int64 v, int64 size) -> void {
+    int64 i = 0
+    while (i < size) {
+        out.push(cast[int32]((v >> (i * 8)) & 255))
+        i += 1
+    }
+}

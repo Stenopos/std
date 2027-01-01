@@ -1,0 +1,109 @@
+/// Tests for std.ipc.l0: messages from a generated interface in L0's
+/// registers and in a buffer part, and word 0s that aren't headers.
+module std.ipc.l0.tests
+
+import std.ipc.l0.{L0Message, to_l0, from_l0, REGISTER_BYTES, PART_MAX}
+import std.os.{exit}
+
+@version(1)
+interface Probe {
+    func add(int64 by) -> int64
+    func pair(int32 a, int64 b, uint16 c) -> bool
+    func name(str s) -> str
+}
+
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   " + name)
+        return 0
+    }
+    println("  FAIL " + name)
+    return 1
+}
+
+/// A request for `method` with a fixed area of `fixed` bytes, each byte
+/// 7 * i + 1, and a tail of `tail` bytes.
+func request(int64 method, int64 fixed, int64 tail) -> bytes {
+    List[int32] b = wire_new(16 + fixed + tail)
+    wire_header(mut b, PROBE_ID, method, 1)
+    int64 i = 16
+    while (i < b.len()) {
+        b[i] = cast[int32]((7 * i + 1) & 255)
+        i += 1
+    }
+    return wire_finish(mut b)
+}
+
+/// The same bytes.
+func same(bytes a, bytes b) -> bool {
+    if (a.len() != b.len()) {
+        return false
+    }
+    int64 i = 0
+    while (i < a.len()) {
+        if (a.get(i) != b.get(i)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+/// The message `from_l0` throws for `x`, or "".
+func refused(L0Message x) -> str {
+    try {
+        discard from_l0(x)
+    } catch (Malformed e) {
+        return e.message.clone()
+    }
+    return ""
+}
+
+func main() -> void {
+    int32 fails = 0
+    println("std.ipc.l0 tests:")
+    // add(int64): 24 bytes, in the registers.
+    bytes add = request(1, 8, 0)
+    L0Message a = to_l0(add)
+    fails += expect(a.part.len() == 0 && a.w1 != 0, "a 24-byte request goes in the registers")
+    fails += expect(same(from_l0(a), add), "and comes back byte for byte")
+    fails += expect(probe_check(from_l0(a)) == "", "a request the validator accepts")
+    // pair(int32, int64, uint16): 16 + 4 + (pad) 8 + 2 = 34 bytes.
+    bytes pair = request(2, 18, 0)
+    L0Message p = to_l0(pair)
+    fails += expect(p.part.len() == 0 && same(from_l0(p), pair), "34 bytes: registers, all four words")
+    // 40 bytes is the most the registers take; 41 goes in the buffer.
+    bytes forty = request(1, 24, 0)
+    bytes longer = request(3, 8, 17)
+    fails += expect(to_l0(forty).part.len() == 0 && same(from_l0(to_l0(forty)), forty), "40 bytes: the registers (the limit)")
+    L0Message q = to_l0(longer)
+    fails += expect(q.part.len() == 41 && q.w0 == 0 && same(from_l0(q), longer), "41 bytes: the buffer part, whole")
+    // A real name(str) request through the generated encoder.
+    List[int32] nb = wire_new(24)
+    wire_header(mut nb, PROBE_ID, 3, 1)
+    wire_put_str(mut nb, 16, "a name longer than the registers")
+    bytes named = wire_finish(mut nb)
+    fails += expect(to_l0(named).part.len() == named.len() && probe_check(from_l0(to_l0(named))) == "", "a str request: in the buffer, and still valid")
+    // A page is the most.
+    str over = ""
+    try {
+        discard to_l0(request(1, 8, PART_MAX))
+    } catch (Transport e) {
+        over = e.message.clone()
+    }
+    fails += expect(over.index_of("over L0's page") >= 0, "a message over a page is refused: " + over)
+    // Word 0s that can't be a header.
+    fails += expect(refused(L0Message { w0: 0, w1: 0, w2: 0, w3: 0, part: "".to_bytes() }).index_of("length of 0") >= 0, "an empty word 0 is malformed")
+    fails += expect(refused(L0Message { w0: 63 << 52, w1: 0, w2: 0, w3: 0, part: "".to_bytes() }).index_of("length of 63") >= 0, "a length over 40 in word 0 is malformed")
+    // Damaged words: rebuilt, then refused by the validator.
+    L0Message bad = to_l0(request(2, 18, 0))
+    bad.w0 = bad.w0 ^ 1
+    fails += expect(probe_check(from_l0(bad)).len() > 0, "another interface's id in word 0: the validator refuses it")
+    fails += expect(REGISTER_BYTES == 40 && PART_MAX == 4096, "the limits: 40 bytes in registers, a page in the buffer")
+    if (fails > 0) {
+        println("FAIL: {fails}")
+        exit(1)
+    }
+    println("PASS")
+}
