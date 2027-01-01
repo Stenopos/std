@@ -22,6 +22,7 @@ written in Stenopos itself.
 | `fmt` | Number and string formatting, radix conversion, `fixed` (a float rounded for display) | **Implemented + tested** |
 | `bytes` | Byte buffers: building, little/big-endian reads and writes | **Implemented + tested** |
 | `hex`, `base64` | Encoding and decoding byte buffers | **Implemented + tested** |
+| `ipc` | Messages between programs over a stream socket (design ADR-0086): a `Channel` frames each message by its length (16 MiB at most, refused before it is read), is the `Transport` an interface's client takes (`CounterClient[Channel]`), and is what a server reads requests from; `dial`, `channel`, `receive`, `receive_within`, `send`. Needs Syntagma with interface declarations (after rc.10) | **Implemented + tested** |
 | `json` | A JSON value tree, parser and serializer | **Implemented + tested** |
 | `toml` | A TOML 1.0 reader for configuration (Tagma.toml, the registry index): a flat table of paths | **Implemented + tested** |
 | `yaml` | A YAML reader for configuration: block and flow maps and lists, plain and quoted scalars, comments, YAML 1.2 types (`yes`/`on` are strings); anchors, tags, block scalars and multi-document files are refused with the line named. Look up by path: `get_str(doc, "scenes.dinner.actions[0].device")` | **Implemented + tested** |

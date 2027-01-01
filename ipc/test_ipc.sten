@@ -1,0 +1,172 @@
+/// Tests for std.ipc over loopback: calls through a generated interface's
+/// client on a Channel, a server's error re-thrown, a malformed request
+/// refused before the method, and the channel's limits.
+module std.ipc.tests
+
+import std.ipc.{Channel, channel, dial, MAX_MESSAGE}
+import std.net.{Conn, Listener, listen_on, accept, connect, send, close}
+import std.time.{mono_ms}
+import std.os.{exit}
+
+@version(1)
+interface Tally {
+    func add(int64 by) -> int64
+    func label() -> str
+    func calls() -> int64
+}
+
+struct Count {
+    int64 total
+    int64 served
+}
+
+impl Tally for Count {
+    mut func add(int64 by) -> int64 {
+        this.served += 1
+        if (by < 0) {
+            throw(Error { kind: "Negative", message: "can't add {by}", cause: null })
+        }
+        this.total += by
+        return this.total
+    }
+    mut func label() -> str {
+        this.served += 1
+        return "tally"
+    }
+    mut func calls() -> int64 {
+        return this.served
+    }
+}
+
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   " + name)
+        return 0
+    }
+    println("  FAIL " + name)
+    return 1
+}
+
+/// One connection's requests, answered until it closes; a message the
+/// channel refuses ends the connection.
+@cap(Network)
+func session(Conn c) -> void {
+    Channel ch = channel(c)
+    Count t = Count { total: 0, served: 0 }
+    try {
+        bytes? req = ch.receive()
+        while (req != null) {
+            ch.send(tally_serve(mut t, req!!))
+            req = ch.receive()
+        }
+    } catch (Transport e) {
+        discard e
+    }
+    ch.close()
+}
+
+/// Accept connections for ever, each in its own task.
+@cap(Network)
+func server(Listener ls) -> void {
+    while (true) {
+        spawn session(accept(ls))
+    }
+}
+
+@cap(Network)
+func test_calls(int32 port) -> int32 {
+    int32 fails = 0
+    TallyClient[Channel] t = TallyClient[Channel] { link: dial("127.0.0.1", port) }
+    fails += expect(t.add(5) == 5, "a call and its result")
+    fails += expect(t.add(37) == 42, "the server keeps its state between calls")
+    fails += expect(t.label() == "tally", "a str result")
+    str err = ""
+    try {
+        discard t.add(-1)
+    } catch (Error e) {
+        err = e.kind + ": " + e.message
+    }
+    fails += expect(err == "Negative: can't add -1", "the server's error is thrown at the client")
+    fails += expect(t.calls() == 4, "four calls reached the methods")
+    // add(1) with the message's length field wrong: refused, never served.
+    List[int32] bad = wire_new(24)
+    wire_header(mut bad, TALLY_ID, 1, 1)
+    wire_put(mut bad, 16, 1, 8)
+    wire_put(mut bad, 8, 99, 4)
+    str why = ""
+    try {
+        wire_raise(t.link.call(bytes_of(bad)))
+    } catch (Malformed e) {
+        why = e.message.clone()
+    }
+    fails += expect(why.index_of("length") >= 0, "a malformed request is refused: " + why)
+    fails += expect(t.calls() == 4, "and never reached a method")
+    t.link.close()
+    return fails
+}
+
+@cap(Network)
+func test_limits(int32 port) -> int32 {
+    int32 fails = 0
+    // A length over the limit: the server refuses it and closes.
+    Conn c = connect("127.0.0.1", port)
+    discard send(c, bytes_of([255, 255, 255, 127]))
+    Channel ch = channel(c)
+    bytes? after = ch.receive_within(5000)
+    fails += expect(after == null, "a length over the limit ends the connection")
+    ch.close()
+    // Closed cleanly between messages: null; in the middle of one: an error.
+    Listener l = listen_on("127.0.0.1", port + 1)
+    Conn a = connect("127.0.0.1", port + 1)
+    Channel b = channel(accept(l))
+    Channel ach = channel(a)
+    ach.send("hi".to_bytes())
+    bytes? got = b.receive()
+    fails += expect(got != null && got!!.to_str() == "hi", "a whole message arrives")
+    discard send(a, bytes_of([10, 0, 0, 0, 1, 2]))
+    discard close(a)
+    str cut = ""
+    try {
+        discard b.receive()
+    } catch (Transport e) {
+        cut = e.message.clone()
+    }
+    fails += expect(cut.index_of("middle of a message") >= 0, "a message cut short throws: " + cut)
+    b.close()
+    // No reply in time: the call throws.
+    Conn q = connect("127.0.0.1", port + 1)
+    Conn quiet = accept(l)
+    Channel qc = channel(q)
+    qc.reply_ms = 100
+    str late = ""
+    try {
+        discard qc.call("ping".to_bytes())
+    } catch (Transport e) {
+        late = e.message.clone()
+    }
+    fails += expect(late.index_of("within 100 ms") >= 0, "a reply that doesn't come in time throws: " + late)
+    qc.close()
+    discard close(quiet)
+    fails += expect(MAX_MESSAGE == 16777216, "the limit is 16 MiB")
+    return fails
+}
+
+/// Run every group; print PASS and exit 0, or the failure count and exit 1.
+@cap(Network)
+@cap(Process)
+func main() -> void {
+    int32 port = 23000 + cast[int32](mono_ms() % 500) * 2
+    spawn server(listen_on("127.0.0.1", port))
+    int32 fails = 0
+    println("calls:")
+    fails += test_calls(port)
+    println("limits:")
+    fails += test_limits(port)
+    if (fails == 0) {
+        println("PASS")
+        exit(0)
+    }
+    println("FAIL: {fails}")
+    exit(1)
+}

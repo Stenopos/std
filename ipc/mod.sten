@@ -1,0 +1,144 @@
+/// Messages between programs over a stream socket (design ADR-0086 §3.7):
+/// each message goes after its length, 4 bytes little-endian. A `Channel`
+/// is the `Transport` an interface's client takes (`CounterClient[Channel]`,
+/// which then needs `@cap(Network)`), and what a server reads requests
+/// from and answers on.
+///
+///     // the server, for each connection:
+///     Channel ch = channel(accept(l))
+///     bytes? req = ch.receive()
+///     while (req != null) {
+///         ch.send(counter_serve(mut tally, req!!))
+///         req = ch.receive()
+///     }
+///
+///     // the client:
+///     CounterClient[Channel] c = CounterClient[Channel] { link: dial("127.0.0.1", 7000) }
+///     println(c.add(5))
+///
+/// A capability can't cross a socket; an interface that passes one needs
+/// L0's IPC.
+module std.ipc
+
+import std.net.{Conn, connect, recv, recv_timeout, send, close}
+import std.error.{error}
+
+/// The longest message a channel takes (16 MiB). A longer length is
+/// refused before anything is read into memory for it.
+pub const int64 MAX_MESSAGE = 16777216
+
+/// A connection that carries whole messages.
+pub struct Channel {
+    pub Conn conn
+    bytes pending
+    /// How long `call` waits for a reply, in milliseconds.
+    pub int32 reply_ms
+
+    /// Send one message.
+    @cap(Network)
+    pub func send(bytes m) -> void {
+        if (m.len() > MAX_MESSAGE) {
+            throw(error("Transport", "a message of {m.len()} bytes is over the limit ({MAX_MESSAGE})"))
+        }
+        write_all(this.conn, length_of(m.len()).concat(m))
+    }
+
+    /// The next whole message, waiting as long as it takes; null when the
+    /// other side has closed the connection. Throws `Transport` for a
+    /// length over the limit or a connection closed mid-message.
+    @cap(Network)
+    @tainted
+    pub mut func receive() -> bytes? {
+        return this.next(0 - 1)
+    }
+
+    /// `receive`, waiting at most `ms` milliseconds in all: null when the
+    /// other side closed; throws `Transport` when the time runs out.
+    @cap(Network)
+    @tainted
+    pub mut func receive_within(int32 ms) -> bytes? {
+        return this.next(ms)
+    }
+
+    @cap(Network)
+    mut func next(int32 ms) -> bytes? {
+        while (true) {
+            if (this.pending.len() >= 4) {
+                int64 n = cast[int64](this.pending.get(0)) | (cast[int64](this.pending.get(1)) << 8) | (cast[int64](this.pending.get(2)) << 16) | (cast[int64](this.pending.get(3)) << 24)
+                if (n > MAX_MESSAGE) {
+                    throw(error("Transport", "a message of {n} bytes is over the limit ({MAX_MESSAGE})"))
+                }
+                if (this.pending.len() >= 4 + n) {
+                    bytes m = this.pending.slice(4, 4 + n)
+                    this.pending = this.pending.slice(4 + n, this.pending.len())
+                    return m
+                }
+            }
+            bytes got = "".to_bytes()
+            if (ms < 0) {
+                got = recv(this.conn)
+            } else {
+                bytes? r = recv_timeout(this.conn, ms)
+                if (r == null) {
+                    throw(error("Transport", "no message within {ms} ms"))
+                }
+                got = r!!
+            }
+            if (got.len() == 0) {
+                if (this.pending.len() > 0) {
+                    throw(error("Transport", "the connection closed in the middle of a message"))
+                }
+                return null
+            }
+            this.pending = this.pending.concat(got)
+        }
+        return null
+    }
+
+    /// Close the connection.
+    @cap(Network)
+    pub func close() -> void {
+        close_conn(this.conn)
+    }
+}
+
+impl Transport for Channel {
+    /// Send a request and wait for its reply (at most `reply_ms`).
+    @cap(Network)
+    pub mut func call(bytes request) -> bytes {
+        this.send(request)
+        bytes? r = this.next(this.reply_ms)
+        if (r == null) {
+            throw(error("Transport", "the other side closed the connection"))
+        }
+        return r!!
+    }
+}
+
+/// A channel over connection `c` (one `accept` returned, say); a call
+/// waits up to 30 seconds for its reply.
+pub func channel(Conn c) -> Channel {
+    return Channel { conn: c, pending: "".to_bytes(), reply_ms: 30000 }
+}
+
+/// Connect to a server's channel at `host`:`port`.
+@cap(Network)
+pub func dial(str host, int32 port) -> Channel {
+    return channel(connect(host, port))
+}
+
+// The struct's `send` and `close` hide std.net's inside its methods.
+@cap(Network)
+func write_all(Conn c, bytes b) -> void {
+    discard send(c, b)
+}
+
+@cap(Network)
+func close_conn(Conn c) -> void {
+    discard close(c)
+}
+
+/// `n` as 4 bytes, little-endian.
+func length_of(int64 n) -> bytes {
+    return bytes_of([cast[int32](n & 255), cast[int32]((n >> 8) & 255), cast[int32]((n >> 16) & 255), cast[int32]((n >> 24) & 255)])
+}
