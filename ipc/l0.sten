@@ -1,7 +1,8 @@
 /// How an interface's messages travel on L0, the Stenopos OS nucleus
 /// (design ADR-0086 §3.6). A call carries four words in registers and, when
 /// the message doesn't fit in them, a part in the caller's IPC buffer, which
-/// L0 copies into the receiver's own buffer (at most one page).
+/// L0 copies into the receiver's own buffer (at most a page less the words
+/// that carry a call's extra capability handles).
 ///
 /// - A message of at most 40 bytes with at most 3 handle slots goes in the
 ///   registers: word 0 packs its header (interface, method, kind, length,
@@ -19,8 +20,9 @@ import std.error.{error}
 
 /// The most a message in the registers may be.
 pub const int64 REGISTER_BYTES = 40
-/// The most a buffer part may be: one page.
-pub const int64 PART_MAX = 4096
+/// The most a buffer part may be: a page less the three words at its end
+/// that carry capability slots 1 to 3 (ADR-0087 §3.5).
+pub const int64 PART_MAX = 4072
 
 /// A message as L0 carries it.
 pub struct L0Message {
@@ -33,13 +35,13 @@ pub struct L0Message {
 }
 
 /// Message `m` (an interface's wire bytes) as L0 carries it. Throws
-/// `Transport` for one over a page.
+/// `Transport` for one over PART_MAX.
 pub func to_l0(bytes m) -> L0Message {
     if (m.len() < 16) {
         throw(error("Transport", "a message of {m.len()} bytes has no header"))
     }
     if (m.len() > PART_MAX) {
-        throw(error("Transport", "a message of {m.len()} bytes is over L0's page"))
+        throw(error("Transport", "a message of {m.len()} bytes is over L0's buffer ({PART_MAX})"))
     }
     int64 slots = le(m, 12, 4)
     if (m.len() > REGISTER_BYTES || slots > 3) {

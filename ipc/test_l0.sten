@@ -92,7 +92,7 @@ func main() -> void {
     } catch (Transport e) {
         over = e.message.clone()
     }
-    fails += expect(over.index_of("over L0's page") >= 0, "a message over a page is refused: " + over)
+    fails += expect(over.index_of("over L0's buffer") >= 0, "a message over the buffer is refused: " + over)
     // Word 0s that can't be a header.
     fails += expect(refused(L0Message { w0: 0, w1: 0, w2: 0, w3: 0, part: "".to_bytes() }).index_of("length of 0") >= 0, "an empty word 0 is malformed")
     fails += expect(refused(L0Message { w0: 63 << 52, w1: 0, w2: 0, w3: 0, part: "".to_bytes() }).index_of("length of 63") >= 0, "a length over 40 in word 0 is malformed")
@@ -100,7 +100,7 @@ func main() -> void {
     L0Message bad = to_l0(request(2, 18, 0))
     bad.w0 = bad.w0 ^ 1
     fails += expect(probe_check(from_l0(bad)).len() > 0, "another interface's id in word 0: the validator refuses it")
-    fails += expect(REGISTER_BYTES == 40 && PART_MAX == 4096, "the limits: 40 bytes in registers, a page in the buffer")
+    fails += expect(REGISTER_BYTES == 40 && PART_MAX == 4072, "the limits: 40 bytes in registers, a page less the handle words in the buffer")
     if (fails > 0) {
         println("FAIL: {fails}")
         exit(1)
