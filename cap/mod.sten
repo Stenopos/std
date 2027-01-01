@@ -1,0 +1,90 @@
+/// Capabilities on a hosted system (design ADR-0087): an open file
+/// descriptor is a `Cap[Fd]`, a value with exactly one owner.
+///
+/// - It moves: into a variable, a function that keeps it, a list or a
+///   field, and out by `return`. The old name can't be used after.
+/// - It can't be copied (no `clone()`) or made up: only this module makes
+///   one, from a descriptor the system opened, and no other code can
+///   write a `Cap[..] { .. }` or turn an integer into one.
+/// - Letting it go closes it: at the end of the block that holds it,
+///   unless it was handed on.
+///
+///     Cap[Fd] log = create("run.log")
+///     log.write("started\n".to_bytes())
+///     keep(log)                       // moved: `log` is gone here
+///
+/// A capability passes to another process over a Unix socket (std.ipc);
+/// on Stenopos OS the same values are L0's capabilities.
+module std.cap
+
+import std.error.{error}
+
+/// The kind of capability an open file descriptor is.
+pub struct Fd {
+}
+
+/// A capability of kind `K`. On a hosted system the only kind is `Fd`.
+@unique
+pub struct Cap[K] {
+    int32 fd
+
+    /// The descriptor's number, for a report or a system call. There is no
+    /// way back from a number to a `Cap`.
+    pub func number() -> int32 {
+        return this.fd
+    }
+
+    /// Write all of `data`. Throws an IoError on failure.
+    @cap(File)
+    pub func write(bytes data) -> void {
+        if (fs_write_fd(this.fd, data.raw) < 0) {
+            throw(error("IoError", "write to descriptor {this.fd}: " + fs_error()))
+        }
+    }
+
+    /// Up to `max` bytes, waiting for at least one; none at the end.
+    /// Throws an IoError on failure.
+    @cap(File)
+    @tainted
+    pub func read(int32 max) -> bytes {
+        str got = fs_read_fd(this.fd, max)
+        if (got == "" && fs_error() != "") {
+            throw(error("IoError", "read from descriptor {this.fd}: " + fs_error()))
+        }
+        return bytes { raw: got }
+    }
+}
+
+// Closing what one owns needs no authority beyond holding it; the call
+// is the owner letting it go (ADR-0087 §3.2).
+impl[K] Drop for Cap[K] {
+    @cap(File)
+    mut func drop() -> void {
+        if (this.fd >= 0) {
+            discard fs_close(this.fd)
+        }
+    }
+}
+
+/// The file at `path`, open for reading. Throws an IoError if it can't be
+/// opened.
+@cap(File)
+pub func open_read(str path) -> Cap[Fd] {
+    return opened(fs_open(path, 0), path)
+}
+
+/// A new (or emptied) file at `path`, open for writing.
+@cap(File)
+pub func create(str path) -> Cap[Fd] {
+    return opened(fs_open(path, 1), path)
+}
+
+/// A descriptor the system just opened, as the capability it is. Only
+/// here, in this module, does a number become a `Cap`.
+@cap(File)
+func opened(int32 fd, str path) -> Cap[Fd] {
+    if (fd < 0) {
+        throw(error("IoError", "open " + path + ": " + fs_error()))
+    }
+    return Cap[Fd] { fd: fd }
+}

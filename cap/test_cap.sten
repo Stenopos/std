@@ -1,0 +1,74 @@
+/// Tests for std.cap: a descriptor as a capability that moves, closes when
+/// its owner lets it go, and can be handed on.
+module std.cap.tests
+
+import std.cap.{Cap, Fd, open_read, create}
+import std.fs.{temp_dir, remove_all}
+import std.os.{exit}
+
+/// Print `ok <name>` or `FAIL <name>`; 1 when `cond` is false, else 0.
+func expect(bool cond, str name) -> int32 {
+    if (cond) {
+        println("  ok   " + name)
+        return 0
+    }
+    println("  FAIL " + name)
+    return 1
+}
+
+/// Keeps what it is given: the capability moves in.
+func stash(Cap[Fd] c, mut List[Cap[Fd]] all) -> void {
+    all.push(c)
+}
+
+/// Hands back what it is given.
+func pass(Cap[Fd] c) -> Cap[Fd] {
+    return c
+}
+
+/// The descriptor a fresh open gets: the lowest free number.
+@cap(File)
+func next_number(str path) -> int32 {
+    Cap[Fd] probe = open_read(path)
+    return probe.number()
+}
+
+@cap(File)
+func main() -> void {
+    int32 fails = 0
+    println("std.cap tests:")
+    str dir = temp_dir("std-cap")
+    str path = dir + "/test.txt"
+    Cap[Fd] w = create(path)
+    w.write("hello, capability\n".to_bytes())
+    Cap[Fd] w2 = pass(w)
+    w2.write("moved and still open\n".to_bytes())
+    int32 n = w2.number()
+    List[Cap[Fd]] held = list_new()
+    stash(w2, mut held)
+    fails += expect(held.len() == 1 && held.get(0).number() == n, "handed on twice, then kept in a list: one descriptor throughout")
+    held.clear()
+    // The list's element was dropped: its descriptor is free again.
+    fails += expect(next_number(path) == n, "dropping the capability closed its descriptor (number {n} free again)")
+    // The probe in next_number was dropped at its return, too.
+    fails += expect(next_number(path) == n, "and so did the probe that reopened it")
+    if (true) {
+        Cap[Fd] r = open_read(path)
+        bytes got = r.read(4096)
+        fails += expect(got.to_str() == "hello, capability\nmoved and still open\n", "what was written through the moved capability reads back")
+    }
+    fails += expect(next_number(path) == n, "a capability in a block is closed where the block ends")
+    str missing = ""
+    try {
+        discard open_read(dir + "/no-such-file-here")
+    } catch (IoError e) {
+        missing = e.message.clone()
+    }
+    fails += expect(missing.starts_with("open "), "opening a missing file throws: " + missing)
+    remove_all(dir)
+    if (fails > 0) {
+        println("FAIL: {fails}")
+        exit(1)
+    }
+    println("PASS")
+}
