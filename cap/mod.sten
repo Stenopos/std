@@ -170,9 +170,7 @@ pub struct CapChannel {
             fds.set(i, caps.out.get(i).fd)
             i += 1
         }
-        if (unix_send(this.sock, m.raw, fds.get(0), fds.get(1), fds.get(2), fds.get(3)) < 0) {
-            throw(error("Transport", "send: " + fs_error()))
-        }
+        send_with(this.sock, m, fds)
         caps.out.clear()           // the sent ones are the receiver's now: closed here
     }
 
@@ -182,28 +180,13 @@ pub struct CapChannel {
     @cap(File)
     @tainted
     pub mut func receive(mut Caps caps) -> bytes? {
-        str got = unix_recv(this.sock, 65536)
         for (old in caps.got) {
             if (old >= 0) {
                 discard fs_close(old)
             }
         }
         caps.got.clear()
-        int32 i = 0
-        while (i < 4) {
-            int32 fd = unix_recv_fd(i)
-            if (fd >= 0) {
-                caps.got.push(fd)
-            }
-            i += 1
-        }
-        if (got == "") {
-            if (fs_error() != "") {
-                throw(error("Transport", "receive: " + fs_error()))
-            }
-            return null
-        }
-        return bytes { raw: got }
+        return receive_with(this.sock, mut caps.got)
     }
 }
 
@@ -239,9 +222,9 @@ pub struct CapListener {
     @cap(Network)
     @cap(File)
     pub func accept() -> CapChannel {
-        int32 c = unix_accept(this.sock)
+        int32 c = accept_on(this.sock)
         if (c < 0) {
-            throw(error("Transport", "accept: " + fs_error()))
+            throw(error("Transport", "accept: error {errno_now()}"))
         }
         return CapChannel { sock: c }
     }
@@ -260,9 +243,9 @@ impl Drop for CapListener {
 @cap(Network)
 @cap(File)
 pub func listen_caps(str path) -> CapListener {
-    int32 s = unix_listen(path)
+    int32 s = unix_socket(path, true)
     if (s < 0) {
-        throw(error("Transport", "listen " + path + ": " + fs_error()))
+        throw(error("Transport", "listen " + path + ": error {errno_now()}"))
     }
     return CapListener { sock: s }
 }
@@ -271,9 +254,261 @@ pub func listen_caps(str path) -> CapListener {
 @cap(Network)
 @cap(File)
 pub func connect_caps(str path) -> CapChannel {
-    int32 s = unix_connect(path)
+    int32 s = unix_socket(path, false)
     if (s < 0) {
-        throw(error("Transport", "connect " + path + ": " + fs_error()))
+        throw(error("Transport", "connect " + path + ": error {errno_now()}"))
     }
     return CapChannel { sock: s }
+}
+
+// --- Unix sockets that carry descriptors, through the C library ---------
+//
+// A SOCK_SEQPACKET socket keeps each message's bounds, and SCM_RIGHTS
+// duplicates up to four descriptors into the receiver with it. The structs
+// are C's on 64-bit Linux, filled in place in memory from malloc:
+//   sockaddr_un  u16 family, char path[108]                    (110 bytes)
+//   msghdr       name, namelen, iov, iovlen, control, controllen, flags
+//                (pointers and sizes of 8 bytes; 56 bytes)
+//   iovec        base, len                                     (16 bytes)
+//   cmsghdr      u64 len, i32 level, i32 type, then the data
+
+extern "C" {
+    func socket(int32 domain, int32 kind, int32 protocol) -> int32
+    func bind(int32 fd, ptr[void] addr, uint32 len) -> int32
+    func listen(int32 fd, int32 backlog) -> int32
+    func accept(int32 fd, ptr[void] addr, ptr[void] len) -> int32
+    func connect(int32 fd, ptr[void] addr, uint32 len) -> int32
+    func sendmsg(int32 fd, ptr[void] msg, int32 flags) -> int64
+    func recvmsg(int32 fd, ptr[void] msg, int32 flags) -> int64
+    func malloc(uint64 size) -> ptr[void]
+    func free(ptr[void] p) -> void
+    func close(int32 fd) -> int32
+    func __errno_location() -> ptr[int32]
+}
+
+const int32 AF_UNIX = 1
+const int32 SOCK_SEQPACKET_CLOEXEC = 524293      // SOCK_SEQPACKET (5) | SOCK_CLOEXEC (0x80000)
+const int32 MSG_NOSIGNAL = 16384
+const int32 MSG_CMSG_CLOEXEC = 1073741824
+const int64 MAX_RECEIVE = 65536
+
+/// The C library's errno now.
+func errno_now() -> int32 {
+    int32 e = 0
+    unsafe {
+        e = *__errno_location()
+    }
+    return e
+}
+
+/// A block of `n` zero bytes from malloc (free it).
+func zeroed_block(int64 n) -> ptr[void] {
+    unsafe {
+        ptr[void] b = malloc(cast[uint64](n))
+        if (cast[uint64](b) == 0) {
+            fail("out of memory")
+        }
+        int64 i = 0
+        while (i < n) {
+            *cast[ptr[uint8]](cast[uint64](b) + cast[uint64](i)) = cast[uint8](0)
+            i += 1
+        }
+        return b
+    }
+}
+
+/// A pointer's address, for storing in a C struct.
+func addr_of(ptr[void] p) -> uint64 {
+    unsafe {
+        return cast[uint64](p)
+    }
+}
+
+func put8(ptr[void] b, int64 off, int64 v) -> void {
+    unsafe {
+        *cast[ptr[uint8]](cast[uint64](b) + cast[uint64](off)) = cast[uint8](v & 255)
+    }
+}
+
+func put32(ptr[void] b, int64 off, int64 v) -> void {
+    unsafe {
+        *cast[ptr[uint32]](cast[uint64](b) + cast[uint64](off)) = cast[uint32](v & 4294967295)
+    }
+}
+
+func put64(ptr[void] b, int64 off, uint64 v) -> void {
+    unsafe {
+        *cast[ptr[uint64]](cast[uint64](b) + cast[uint64](off)) = v
+    }
+}
+
+func get8(ptr[void] b, int64 off) -> int32 {
+    int32 v = 0
+    unsafe {
+        v = cast[int32](*cast[ptr[uint8]](cast[uint64](b) + cast[uint64](off)))
+    }
+    return v
+}
+
+func get32(ptr[void] b, int64 off) -> int32 {
+    int32 v = 0
+    unsafe {
+        v = cast[int32](*cast[ptr[uint32]](cast[uint64](b) + cast[uint64](off)))
+    }
+    return v
+}
+
+func get64(ptr[void] b, int64 off) -> uint64 {
+    uint64 v = 0
+    unsafe {
+        v = *cast[ptr[uint64]](cast[uint64](b) + cast[uint64](off))
+    }
+    return v
+}
+
+/// The next connection to listening socket `fd` (-1 on failure). (The
+/// listener's own `accept` hides C's inside its methods.)
+func accept_on(int32 fd) -> int32 {
+    int32 c = 0
+    unsafe {
+        c = accept(fd, cast[ptr[void]](0), cast[ptr[void]](0))
+    }
+    return c
+}
+
+/// A Unix socket bound and listening at `path` (`listening`), or connected
+/// to it; -1 on failure (errno says why).
+func unix_socket(str path, bool listening) -> int32 {
+    bytes p = path.to_bytes()
+    if (p.len() == 0 || p.len() >= 108) {
+        return 0 - 1
+    }
+    ptr[void] addr = zeroed_block(110)
+    put8(addr, 0, cast[int64](AF_UNIX))
+    int64 i = 0
+    while (i < p.len()) {
+        put8(addr, 2 + i, cast[int64](p.get(i)))
+        i += 1
+    }
+    int32 fd = 0
+    unsafe {
+        fd = socket(AF_UNIX, SOCK_SEQPACKET_CLOEXEC, 0)
+        if (fd >= 0) {
+            if (listening) {
+                if (bind(fd, addr, 110) != 0 || listen(fd, 16) != 0) {
+                    discard close(fd)
+                    fd = 0 - 1
+                }
+            } else if (connect(fd, addr, 110) != 0) {
+                discard close(fd)
+                fd = 0 - 1
+            }
+        }
+        free(addr)
+    }
+    return fd
+}
+
+/// Send `m` as one message on socket `sock`, with the descriptors in `fds`
+/// that aren't negative. Throws Transport on failure.
+func send_with(int32 sock, bytes m, List[int32] fds) -> void {
+    if (m.len() == 0) {
+        throw(error("Transport", "an empty message can't be told from a closed connection"))
+    }
+    List[int32] give = list_new()
+    for (fd in fds) {
+        if (fd >= 0) {
+            give.push(fd)
+        }
+    }
+    ptr[void] data = zeroed_block(m.len())
+    int64 i = 0
+    while (i < m.len()) {
+        put8(data, i, cast[int64](m.get(i)))
+        i += 1
+    }
+    ptr[void] iov = zeroed_block(16)
+    put64(iov, 0, addr_of(data))
+    put64(iov, 8, cast[uint64](m.len()))
+    ptr[void] msg = zeroed_block(56)
+    put64(msg, 16, addr_of(iov))
+    put64(msg, 24, 1)
+    ptr[void] ctl = zeroed_block(32)
+    if (give.len() > 0) {
+        int64 space = 24
+        if (give.len() > 2) {
+            space = 32
+        }
+        put64(ctl, 0, cast[uint64](16 + 4 * give.len()))   // cmsg_len
+        put32(ctl, 8, 1)                                     // SOL_SOCKET
+        put32(ctl, 12, 1)                                    // SCM_RIGHTS
+        int64 k = 0
+        while (k < give.len()) {
+            put32(ctl, 16 + 4 * k, cast[int64](give.get(k)))
+            k += 1
+        }
+        put64(msg, 32, addr_of(ctl))
+        put64(msg, 40, cast[uint64](space))
+    }
+    int64 r = 0
+    unsafe {
+        r = sendmsg(sock, msg, MSG_NOSIGNAL)
+        free(ctl)
+        free(msg)
+        free(iov)
+        free(data)
+    }
+    if (r < 0) {
+        throw(error("Transport", "send: error {errno_now()}"))
+    }
+}
+
+/// The next message on socket `sock`, the descriptors that came with it
+/// pushed onto `got`; null when the other side has closed.
+func receive_with(int32 sock, mut List[int32] got) -> bytes? {
+    ptr[void] data = zeroed_block(MAX_RECEIVE)
+    ptr[void] iov = zeroed_block(16)
+    put64(iov, 0, addr_of(data))
+    put64(iov, 8, cast[uint64](MAX_RECEIVE))
+    ptr[void] ctl = zeroed_block(64)
+    ptr[void] msg = zeroed_block(56)
+    put64(msg, 16, addr_of(iov))
+    put64(msg, 24, 1)
+    put64(msg, 32, addr_of(ctl))
+    put64(msg, 40, 64)
+    int64 r = 0
+    unsafe {
+        r = recvmsg(sock, msg, MSG_CMSG_CLOEXEC)
+    }
+    int32 e = errno_now()
+    List[int32] raw = list_new()
+    if (r > 0) {
+        int64 clen = cast[int64](get64(msg, 40))
+        if (clen >= 16 && get32(ctl, 8) == 1 && get32(ctl, 12) == 1) {
+            int64 n = (cast[int64](get64(ctl, 0)) - 16) / 4
+            int64 k = 0
+            while (k < n && k < 4) {
+                got.push(get32(ctl, 16 + 4 * k))
+                k += 1
+            }
+        }
+        int64 i = 0
+        while (i < r) {
+            raw.push(get8(data, i))
+            i += 1
+        }
+    }
+    unsafe {
+        free(msg)
+        free(ctl)
+        free(iov)
+        free(data)
+    }
+    if (r < 0) {
+        throw(error("Transport", "receive: error {e}"))
+    }
+    if (r == 0) {
+        return null
+    }
+    return bytes_of(raw)
 }
