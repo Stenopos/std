@@ -108,6 +108,22 @@ pub struct Caps {
         return cast[int32](this.out.len()) - 1
     }
 
+    /// Lend `c` with the next message sent: its slot number. The receiver
+    /// gets its own descriptor for the call (closed when the call is done,
+    /// by the generated dispatch); `c` stays the caller's (ADR-0087 §3.4).
+    @cap(File)
+    pub mut func lend(Cap[Fd] c) -> int32 {
+        if (this.out.len() >= 4) {
+            throw(error("Transport", "a message carries at most four capabilities"))
+        }
+        int32 d = dup_fd(c.fd)
+        if (d < 0) {
+            throw(error("Transport", "lend: error {errno_now()}"))
+        }
+        this.out.push(Cap[Fd] { fd: d })
+        return cast[int32](this.out.len()) - 1
+    }
+
     /// Is there a capability in slot `i` of the message received?
     pub func has(int32 i) -> bool {
         return i >= 0 && cast[int64](i) < this.got.len() && this.got.get(cast[int64](i)) >= 0
@@ -284,6 +300,16 @@ extern "C" {
     func free(ptr[void] p) -> void
     func close(int32 fd) -> int32
     func __errno_location() -> ptr[int32]
+    func dup(int32 fd) -> int32
+}
+
+/// A second descriptor to what `fd` is open on (-1 on failure).
+func dup_fd(int32 fd) -> int32 {
+    int32 d = 0
+    unsafe {
+        d = dup(fd)
+    }
+    return d
 }
 
 const int32 AF_UNIX = 1

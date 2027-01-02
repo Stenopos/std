@@ -1,0 +1,30 @@
+/// std.l0 can't run off L0; this checks what can be checked on a hosted
+/// system: the module compiles, its constants are the nucleus's, and its
+/// capabilities are @unique (no clone; see the compile-fail corpus).
+module std.l0.tests
+
+import std.l0.{Cap, Memory, Frame, Endpoint, Thread, SchedContext, Reply, READ, WRITE, EXEC, GRANT, derive, retype_frame, retype_endpoint, retype_thread, retype_sched, boot_memory, call}
+
+/// Every call, compiled (and its assembly assembled) but never run here:
+/// int $0x80 is L0's gate, not this system's.
+func on_l0(uint64 boot_page) -> uint64 {
+    Cap[Memory] m = boot_memory(boot_page)
+    Cap[Frame] f = retype_frame(m)
+    Cap[Frame] ro = derive(f, READ)
+    Cap[Endpoint] ep = retype_endpoint(m)
+    Cap[Thread] t = retype_thread(m)
+    Cap[SchedContext] sc = retype_sched(m)
+    Reply r = call(ep, 1, 2)
+    return r.w0 + cast[uint64](ro.rights()) + t.raw() + sc.raw()
+}
+
+func main() -> void {
+    bool ok = READ == 1 && WRITE == 2 && EXEC == 4 && GRANT == 8
+    if (!ok) {
+        fail("FAIL: rights")
+    }
+    if (arg_count() > 99) {
+        println(on_l0(0))       // never: keeps on_l0 in the program
+    }
+    println("PASS")
+}

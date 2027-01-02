@@ -1,0 +1,209 @@
+/// The Stenopos OS nucleus's capabilities, for a program running on L0
+/// (design ADR-0087 §3.4, ADR-0083 §10): each kind of object a type, and a
+/// capability to one a `Cap[K]` with exactly one owner.
+///
+/// - A `Cap[K]` moves; it has no `clone()`, and only this module makes one,
+///   from a handle L0 gave this compartment. Letting it go deletes it
+///   (L0's DELETE).
+/// - `derive` attenuates: a new capability with fewer rights (the source
+///   must hold GRANT).
+/// - The retype calls make objects from a Memory capability.
+///
+/// The system calls go through `int $0x80` (x86-64), as ADR-0083 §10.3
+/// gives them. Nothing runs this module yet: it waits for the first
+/// Stenopos programs on L0 (init is assembly today). It is compiled with
+/// std, so it stays in step with the language.
+module std.l0
+
+import std.error.{error}
+
+/// A range of physical memory, to be retyped.
+pub struct Memory {
+}
+
+/// One page, to be mapped.
+pub struct Frame {
+}
+
+/// An IPC endpoint.
+pub struct Endpoint {
+}
+
+/// A thread.
+pub struct Thread {
+}
+
+/// CPU time: a budget in a period.
+pub struct SchedContext {
+}
+
+/// A compartment's address space.
+pub struct AddressSpace {
+}
+
+/// The rights a capability may have.
+pub const uint32 READ = 1
+pub const uint32 WRITE = 2
+pub const uint32 EXEC = 4
+pub const uint32 GRANT = 8
+
+// The system calls this module makes (nucleus.syscall).
+const uint64 SYS_RETYPE = 1
+const uint64 SYS_CALL = 6
+const uint64 SYS_CAP_INFO = 11
+const uint64 SYS_DELETE = 14
+const uint64 SYS_DERIVE = 16
+
+// A system call's result: rax, rdx (the error), and rcx (a reply's second
+// word).
+struct Ret {
+    uint64 value
+    uint64 error
+    uint64 w1
+}
+
+/// A capability of kind `K`: a handle in this compartment's keeping.
+@unique
+pub struct Cap[K] {
+    uint64 handle
+
+    /// The handle, for a report or a system call this module doesn't wrap.
+    pub func raw() -> uint64 {
+        return this.handle
+    }
+
+    /// Its rights (READ, WRITE, EXEC, GRANT), as L0 keeps them.
+    pub func rights() -> uint32 {
+        Ret r = sys(SYS_CAP_INFO, this.handle, 0)
+        return cast[uint32]((r.value >> 8) & 15)
+    }
+}
+
+impl[K] Drop for Cap[K] {
+    mut func drop() -> void {
+        if (this.handle != 0) {
+            discard sys(SYS_DELETE, this.handle, 0)
+        }
+    }
+}
+
+/// A new capability to what `c` names, with `rights` (a subset of its own;
+/// `c` must hold GRANT). `c` stays the caller's.
+pub func derive[K](Cap[K] c, uint32 rights) -> Cap[K] {
+    Ret r = sys(SYS_DERIVE, c.handle, cast[uint64](rights))
+    if (r.error != 0) {
+        throw(error("CapError", "derive: error {r.error}"))
+    }
+    return Cap[K] { handle: r.value }
+}
+
+/// A new frame from `m` (zeroed by L0).
+pub func retype_frame(Cap[Memory] m) -> Cap[Frame] {
+    return Cap[Frame] { handle: retype(m.handle, 2) }
+}
+
+/// A new endpoint from `m`.
+pub func retype_endpoint(Cap[Memory] m) -> Cap[Endpoint] {
+    return Cap[Endpoint] { handle: retype(m.handle, 6) }
+}
+
+/// A new thread from `m` (start it with a scheduling context).
+pub func retype_thread(Cap[Memory] m) -> Cap[Thread] {
+    return Cap[Thread] { handle: retype(m.handle, 4) }
+}
+
+/// A new scheduling context from `m`.
+pub func retype_sched(Cap[Memory] m) -> Cap[SchedContext] {
+    return Cap[SchedContext] { handle: retype(m.handle, 5) }
+}
+
+/// This compartment's first Memory capability, from the boot page L0 hands
+/// its first thread (its address in the thread's first argument). The
+/// program's start code calls this once.
+pub func boot_memory(uint64 boot_page) -> Cap[Memory] {
+    uint64 h = 0
+    unsafe {
+        h = *cast[ptr[uint64]](boot_page)
+    }
+    return Cap[Memory] { handle: h }
+}
+
+/// What a call's reply carried: its four words.
+pub struct Reply {
+    pub uint64 w0
+    pub uint64 w1
+    pub uint64 w2
+    pub uint64 w3
+}
+
+/// Call through endpoint `ep` with two words and wait for the reply (the
+/// server runs on this thread's time until it answers).
+pub func call(Cap[Endpoint] ep, uint64 a, uint64 b) -> Reply {
+    Ret r = sys_call(ep.handle, a, b)
+    if (r.error != 0) {
+        throw(error("CapError", "call: error {r.error}"))
+    }
+    return Reply { w0: r.value, w1: r.w1, w2: 0, w3: 0 }
+}
+
+func retype(uint64 memory, uint64 kind) -> uint64 {
+    Ret r = sys(SYS_RETYPE, memory, kind)
+    if (r.error != 0) {
+        throw(error("CapError", "retype: error {r.error}"))
+    }
+    return r.value
+}
+
+// --- the gate ------------------------------------------------------------
+
+// System call `n` with two arguments (rdi, rsi).
+func sys(uint64 n, uint64 a0, uint64 a1) -> Ret {
+    uint64 v = 0
+    uint64 e = 0
+    @cfg(target_arch == "x86_64") {
+        unsafe {
+            asm {
+                "movq %2, %rax"
+                "movq %3, %rdi"
+                "movq %4, %rsi"
+                "int $0x80"
+                "movq %rax, %0"
+                "movq %rdx, %1"
+                : "=r"(v), "=r"(e)
+                : "r"(n), "r"(a0), "r"(a1)
+                : "rax", "rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "r11", "memory"
+            }
+        }
+    }
+    return Ret { value: v, error: e, w1: 0 }
+}
+
+// A call through endpoint `ep` with words `a` and `b` (rsi, rcx) and no
+// capability; the reply's first two words come back in rsi and rcx.
+func sys_call(uint64 ep, uint64 a, uint64 b) -> Ret {
+    uint64 w0 = 0
+    uint64 w1 = 0
+    uint64 e = 0
+    @cfg(target_arch == "x86_64") {
+        unsafe {
+            asm {
+                "movq $6, %rax"
+                "movq %3, %rdi"
+                "movq %4, %rsi"
+                "movq %5, %rcx"
+                "xorq %r8, %r8"
+                "xorq %r9, %r9"
+                "xorq %r10, %r10"
+                "xorq %rdx, %rdx"
+                "int $0x80"
+                "movq %rsi, %0"
+                "movq %rcx, %1"
+                "movq %rdx, %2"
+                : "=r"(w0), "=r"(w1), "=r"(e)
+                : "r"(ep), "r"(a), "r"(b)
+                : "rax", "rdi", "rsi", "rdx", "rcx", "r8", "r9", "r10", "r11", "memory"
+            }
+        }
+    }
+    return Ret { value: w0, error: e, w1: w1 }
+}
